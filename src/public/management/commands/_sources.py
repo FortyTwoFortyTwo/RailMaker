@@ -25,6 +25,9 @@ USER_AGENT = "Mozilla/5.0 (RailMaker map data build)"
 # Where the generated map data goes (served as static files, not kept in git).
 DATA_DIR = Path(__file__).resolve().parents[2] / "static" / "public" / "data"
 
+# Where the railway build keeps the GB extract between runs (not kept in git).
+RAIL_CACHE_DIR = Path(__file__).resolve().parents[4] / "cache"
+
 CACHE_DIR_HELP = (
     "Keep downloaded source files here between runs (default: a temporary folder, deleted "
     "afterwards, so the latest data is always fetched)."

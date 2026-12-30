@@ -6,10 +6,11 @@ Runs, in order:
     build_railways       railway lines, with tracks, line speed and electrification
 
 The output goes to public/static/public/data/, which is generated and not kept in git.
-Run this after cloning, before collectstatic on deploy, and whenever you want newer data.
+Run this after cloning, before collectstatic on deploy, and whenever you want newer data
+(with --refresh for newer railways: the GB OpenStreetMap extract is kept between runs).
 
 Usage:
-    python manage.py build_map_data [--cache-dir DIR]
+    python manage.py build_map_data [--cache-dir DIR] [--refresh]
 """
 
 from django.core.management import call_command
@@ -22,10 +23,12 @@ class Command(BaseCommand):
     help = "Build all map data (GB outline, census output areas and railways) from the latest sources."
 
     def add_arguments(self, parser):
-        parser.add_argument("--cache-dir", help=CACHE_DIR_HELP)
+        parser.add_argument("--cache-dir", help=CACHE_DIR_HELP + " The railway build keeps its extract there too.")
+        parser.add_argument("--refresh", action="store_true",
+                            help="Download the latest GB OpenStreetMap extract, replacing the one kept from an earlier run.")
 
     def handle(self, *args, **options):
         call_command("build_gb_outline", stdout=self.stdout, stderr=self.stderr)
         call_command("build_output_areas", cache_dir=options["cache_dir"], stdout=self.stdout, stderr=self.stderr)
-        call_command("build_railways", cache_dir=options["cache_dir"], stdout=self.stdout, stderr=self.stderr)
+        call_command("build_railways", cache_dir=options["cache_dir"], refresh=options["refresh"], stdout=self.stdout, stderr=self.stderr)
         self.stdout.write(self.style.SUCCESS("Map data is up to date."))

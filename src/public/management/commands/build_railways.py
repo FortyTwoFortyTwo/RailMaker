@@ -49,10 +49,11 @@ Output, in public/static/public/data/railways/:
                   by feature id: a track's OSM way id, or minus a section's number.
 
 Usage:
-    python manage.py build_railways [--cache-dir DIR]
+    python manage.py build_railways [--cache-dir DIR] [--refresh]
 
-The download goes to a temporary folder that is deleted afterwards. Pass --cache-dir to keep
-it between runs instead; delete it from there to pick up newer data.
+The extract is kept in RAIL_CACHE_DIR (cache/ at the top of the repository, git-ignored), or
+the folder --cache-dir names, and used again on later runs, along with the railway ways read
+from it. Pass --refresh to download the latest extract in its place.
 """
 
 import json
@@ -60,16 +61,14 @@ import math
 import pickle
 import re
 import shutil
-import tempfile
 from collections import defaultdict
-from contextlib import nullcontext
 from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
 from ._categories import CLASSIFIED, RAILWAY_TAG_VALUES, SECTION_PROPS, classify, copied_tags, map_categories
 from ._parallel import parallel_map
-from ._sources import CACHE_DIR_HELP, DATA_DIR, download
+from ._sources import DATA_DIR, RAIL_CACHE_DIR, download
 from ._track_groups import agreement, group_tracks, metres_per_degree, point_segment
 
 GB_EXTRACT_URL = "https://download.geofabrik.de/europe/great-britain-latest.osm.pbf"
@@ -345,7 +344,9 @@ class Command(BaseCommand):
     help = "Download the latest GB OpenStreetMap extract and write the railway lines for the map."
 
     def add_arguments(self, parser):
-        parser.add_argument("--cache-dir", help=CACHE_DIR_HELP)
+        parser.add_argument("--cache-dir", help=f"Keep the downloaded extract here between runs (default: {RAIL_CACHE_DIR}).")
+        parser.add_argument("--refresh", action="store_true",
+                            help="Download the latest extract, replacing the one kept from an earlier run.")
 
     def handle(self, *args, **options):
         try:
@@ -353,18 +354,18 @@ class Command(BaseCommand):
         except ImportError:
             raise CommandError("The railway build needs pyosmium: py -m pip install -r requirements.txt")
 
-        cache_dir = options["cache_dir"]
-        if cache_dir:
-            self.stdout.write(f"Caching downloads in {cache_dir}")
-        with nullcontext(cache_dir) if cache_dir else tempfile.TemporaryDirectory(prefix="railmaker-rail-") as folder:
-            pbf = Path(folder) / GB_EXTRACT_URL.rsplit("/", 1)[-1]
-            if not pbf.exists():
-                self.stdout.write(f"Downloading {GB_EXTRACT_URL} (about 2 GB)")
-            download(GB_EXTRACT_URL, pbf)
+        pbf = Path(options["cache_dir"] or RAIL_CACHE_DIR) / GB_EXTRACT_URL.rsplit("/", 1)[-1]
+        if options["refresh"] and pbf.exists():
+            pbf.unlink()
+        if pbf.exists():
+            self.stdout.write(f"Using the extract kept in {pbf.parent} (--refresh for the latest)")
+        else:
+            self.stdout.write(f"Downloading {GB_EXTRACT_URL} (about 2 GB) to {pbf.parent}")
+        download(GB_EXTRACT_URL, pbf)
 
-            timestamp = osm_timestamp(pbf)
-            self.stdout.write(f"Reading railways from the OpenStreetMap extract{f' of {timestamp}' if timestamp else ''}")
-            railways = read_railways(pbf, self.stdout.write, cache=bool(cache_dir))
+        timestamp = osm_timestamp(pbf)
+        self.stdout.write(f"Reading railways from the OpenStreetMap extract{f' of {timestamp}' if timestamp else ''}")
+        railways = read_railways(pbf, self.stdout.write, cache=True)
 
         source = "© OpenStreetMap contributors (ODbL), Geofabrik Great Britain extract"
         if timestamp:

@@ -8,5 +8,8 @@ __pycache__
 db.sqlite3
 src/staticfiles
 
+# The GB OpenStreetMap extract the railway build keeps between runs (~2 GB)
+cache/
+
 # Generated map data: build with `py manage.py build_map_data`
 src/public/static/public/data/

@@ -47,7 +47,7 @@ This downloads the latest published data (about 2.3 GB, most of it the OpenStree
 | Census output areas, Scotland | Newest output area boundaries and populations from National Records of Scotland |
 | Railways | Newest Great Britain OpenStreetMap extract from Geofabrik (© OpenStreetMap contributors, ODbL): every track with its line speed, electrification, operator, train protection, loading gauge, running direction and bridges and tunnels, also grouped into one line per route with its number of tracks |
 
-Each source is looked up fresh on every run, so a new release is picked up without code changes. Each part can also be built separately with `build_gb_outline`, `build_output_areas` and `build_railways`. When working on the build itself, pass `--cache-dir <folder>` to reuse downloads between runs, and the railways read from the extract (a railway rebuild then takes about 20 seconds, not a minute and a half).
+Each source is looked up fresh on every run, so a new release is picked up without code changes. Each part can also be built separately with `build_gb_outline`, `build_output_areas` and `build_railways`. The railway build keeps the GB OpenStreetMap extract (about 2 GB) in `cache/` and reuses it, along with the railways read from it, so a railway rebuild takes about 20 seconds after the first download; pass `--refresh` to download the latest extract. When working on the output area build, pass `--cache-dir <folder>` to reuse its downloads between runs too.
 
 The map's data tests are skipped until the data has been built.
 
