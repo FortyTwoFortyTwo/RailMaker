@@ -280,9 +280,6 @@
         return control.addTo(map);
     }
 
-    // A legend row: a colour swatch and its label.
-    const swatchRow = (colour, label) => `<div><span class="swatch" style="background:${colour}"></span>${label}</div>`;
-
     // Remembered choices, where the browser allows storage.
     function loadSetting(key) {
         try { return localStorage.getItem(key); } catch (e) { return null; }
@@ -329,20 +326,32 @@
     map.on("mouseout", info.hide);
 
     // ------------------------------------------------------ population density
-    // ColorBrewer YlOrRd, 9 classes. Breaks are people per km².
-    const DENSITY_BREAKS = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
-    const DENSITY_COLOURS = ["#ffffcc", "#ffeda0", "#fed976", "#feb24c", "#fd8d3c", "#fc4e2a", "#e31a1c", "#bd0026", "#800026"];
-    const DENSITY_RGB = DENSITY_COLOURS.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+    // ColorBrewer YlOrRd as a continuous scale, extended with a darker red for the densest
+    // areas: [people per km², colour], blended between neighbouring stops on a log scale
+    // (densities span four orders of magnitude), and held at the end colours beyond the
+    // first and last.
+    const DENSITY_STOPS = [
+        [10, "#ffffcc"], [50, "#ffeda0"], [100, "#fed976"], [250, "#feb24c"], [500, "#fd8d3c"],
+        [1000, "#fc4e2a"], [2500, "#e31a1c"], [5000, "#bd0026"], [10000, "#800026"], [25000, "#4a0016"],
+    ].map(([v, hex]) => [Math.log(v), [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)), v, hex]);
 
-    function densityClass(value) {
-        let i = 0;
-        while (i < DENSITY_BREAKS.length && value >= DENSITY_BREAKS[i]) i++;
-        return i;
+    // Writes a density's colour to out[o..o+3], opaque.
+    function densityRgba(value, out, o) {
+        const x = Math.log(Math.max(value, 1e-9));
+        const last = DENSITY_STOPS.length - 1;
+        let s = 0;
+        while (s < last - 1 && x > DENSITY_STOPS[s + 1][0]) s++;
+        const [x0, c0] = DENSITY_STOPS[s];
+        const [x1, c1] = DENSITY_STOPS[s + 1];
+        const t = Math.min(Math.max((x - x0) / (x1 - x0), 0), 1);
+        for (let k = 0; k < 3; k++) out[o + k] = Math.round(c0[k] + (c1[k] - c0[k]) * t);
+        out[o + 3] = 255;
     }
 
-    // Class of every 16-bit density value, for the overview levels' per-pixel lookups.
-    const DENSITY_CLASS_OF = new Uint8Array(65536);
-    for (let v = 0; v < DENSITY_CLASS_OF.length; v++) DENSITY_CLASS_OF[v] = densityClass(v);
+    // RGBA of every 16-bit density value, for the overview levels' per-pixel lookups;
+    // 0 (no area) is transparent.
+    const DENSITY_LUT = new Uint8Array(65536 * 4);
+    for (let v = 1; v < 65536; v++) densityRgba(v, DENSITY_LUT, v * 4);
 
     // ---------------------------------------------------- Great Britain outline
     // Used to limit the elevation colours to GB. The ultra-generalised boundaries cut corners
@@ -522,12 +531,12 @@
     }
 
     // A colour bar, highest at the top, with its stops ([label, CSS colour], lowest first)
-    // labelled at even spacing.
-    function gradientScale(stops) {
+    // labelled at even spacing. height (CSS) overrides the default for scales with many stops.
+    function gradientScale(stops, height) {
         const top = stops.slice().reverse();
         const gradient = top.map(([, colour], i) => `${colour} ${(i / (top.length - 1)) * 100}%`).join(",");
         const labels = top.map(([label]) => `<div>${label}</div>`).join("");
-        return `<div class="gradient-scale"><div class="gradient-bar" style="background:linear-gradient(${gradient})"></div>` +
+        return `<div class="gradient-scale"${height ? ` style="height:${height}"` : ""}><div class="gradient-bar" style="background:linear-gradient(${gradient})"></div>` +
             `<div class="gradient-labels">${labels}</div></div>`;
     }
 
@@ -604,13 +613,14 @@
             const d = imagePixels(img);
             const values = new Uint16Array(img.width * img.height);
             for (let i = 0, p = 0; p < values.length; i += 4, p++) values[p] = (d[i] << 8) | d[i + 1];
-            let classes = null;
+            // RGBA per pixel value: per area number for detail blocks (0 = no area, transparent),
+            // else the shared per-density table.
+            let colours = DENSITY_LUT;
             if (meta) {
-                // Density class per area number; 0 = no area.
-                classes = new Int8Array(meta.codes.length + 1).fill(-1);
-                meta.density.forEach((v, i) => { classes[i + 1] = densityClass(v); });
+                colours = new Uint8Array((meta.codes.length + 1) * 4);
+                meta.density.forEach((v, i) => densityRgba(v, colours, (i + 1) * 4));
             }
-            const block = { key, size: img.width, values, classes, meta };
+            const block = { key, size: img.width, values, colours, meta };
             if (level.cache.has(key)) level.loaded.set(key, block);
             return block;
         });
@@ -655,13 +665,13 @@
                 if (!block) continue;
                 const value = blockValue(level, block, bx, by, e, n);
                 if (!value) continue;
-                const c = block.classes ? block.classes[value] : DENSITY_CLASS_OF[value];
-                if (c < 0) continue;
-                const rgb = DENSITY_RGB[c];
+                const c = value * 4;
+                const colours = block.colours;
+                if (c >= colours.length || !colours[c + 3]) continue;
                 const o = (py * TILE + px) * 4;
-                d[o] = rgb[0];
-                d[o + 1] = rgb[1];
-                d[o + 2] = rgb[2];
+                d[o] = colours[c];
+                d[o + 1] = colours[c + 1];
+                d[o + 2] = colours[c + 2];
                 d[o + 3] = 255;
                 any = true;
             }
@@ -739,14 +749,9 @@
     }
 
     function densityLegend() {
-        const rows = DENSITY_COLOURS.map((colour, i) => {
-            const lo = i === 0 ? null : DENSITY_BREAKS[i - 1];
-            const hi = DENSITY_BREAKS[i];
-            const label = lo === null ? `under ${fmt.format(hi)}`
-                : hi === undefined ? `${fmt.format(lo)}+`
-                : `${fmt.format(lo)}–${fmt.format(hi)}`;
-            return swatchRow(colour, label);
-        }).reverse().join("");
+        const last = DENSITY_STOPS.length - 1;
+        const rows = gradientScale(DENSITY_STOPS.map(([, , v, hex], i) =>
+            [i === last ? `${fmt.format(v)}+` : fmt.format(v), hex]), "200px");
         let subtitle = "Census output areas";
         let note = "";
         if (oaManifest) {
