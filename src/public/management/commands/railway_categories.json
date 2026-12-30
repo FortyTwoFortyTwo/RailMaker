@@ -18,7 +18,7 @@
         "label": "Line speed",
         "title": "Railway line speed",
         "unit": "mph",
-        "stops": [[0, "#0d0887"], [25, "#6a00a8"], [50, "#b12a90"], [75, "#e16462"], [100, "#fca636"], [125, "#f0f921"]]
+        "stops": [[0, "#0d0887"], [25, "#5c01a6"], [50, "#9c179e"], [75, "#cc4778"], [100, "#ed7953"], [125, "#fdb42f"], [150, "#f0f921"]]
     },
     "route_tracks": {
         "label": "Number of tracks",

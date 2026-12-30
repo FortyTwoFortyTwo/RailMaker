@@ -614,11 +614,12 @@
 
     // A colour bar, highest at the top, with its stops ([label, CSS colour], lowest first)
     // labelled at even spacing. height (CSS) overrides the default for scales with many stops.
-    function gradientScale(stops, height) {
+    // bar is HTML drawn over the bar, and attrs attributes for the whole scale.
+    function gradientScale(stops, height, { bar = "", attrs = "" } = {}) {
         const top = stops.slice().reverse();
         const gradient = top.map(([, colour], i) => `${colour} ${(i / (top.length - 1)) * 100}%`).join(",");
         const labels = top.map(([label]) => `<div>${label}</div>`).join("");
-        return `<div class="gradient-scale"${height ? ` style="height:${height}"` : ""}><div class="gradient-bar" style="background:linear-gradient(${gradient})"></div>` +
+        return `<div class="gradient-scale"${attrs}${height ? ` style="height:${height}"` : ""}><div class="gradient-bar" style="background:linear-gradient(${gradient})">${bar}</div>` +
             `<div class="gradient-labels">${labels}</div></div>`;
     }
 
@@ -874,7 +875,9 @@
     // tracks, a higher speed), or a value nearer the top of the list; a missing one under all.
     // rows are the legend's entries that lines can be filtered by: { key, colour, label,
     // filter }, the filter a MapLibre expression matching the lines the row stands for. A
-    // smooth scale (stops) is shown as bands between its stops, so each can be picked.
+    // smooth scale (stops) is shown as a gradient instead (scale: its [label, colour]s, for
+    // gradientScale), filtered by a range of numbers picked on it rather than by rows (range:
+    // { min, max, unit, stops }, from its first stop to its last, with each stop's number).
     // defaults are the rows' filter states until the user changes them: index.json's filter
     // on a value or step ("only" or "hide"), and missing_filter for the missing row.
     function railwayColouring(prop, c) {
@@ -884,17 +887,14 @@
         // above), as the colour expressions draw them.
         const between = (from, to, first) => ["all", ["has", prop],
             ...(first ? [] : [[">=", num, from]]), ...(to === undefined ? [] : [["<", num, to]])];
-        let colour, rank, rows;
+        let colour, rank, rows, range, scale;
         if (c.stops) {
+            const top = c.stops[c.stops.length - 1][0];
             colour = ["interpolate", ["linear"], ["get", prop], ...c.stops.flat()];
             rank = num;
-            rows = c.stops.map(([n, col], i) => {
-                const next = (c.stops[i + 1] || [])[0];
-                return {
-                    key: String(n), colour: col, filter: between(n, next, i === 0),
-                    label: next === undefined ? `${fmt.format(n)}+ ${c.unit}` : `${fmt.format(n)}–${fmt.format(next)} ${c.unit}`,
-                };
-            }).reverse();
+            rows = [];
+            range = { min: c.stops[0][0], max: top, unit: c.unit, stops: c.stops.map(([n]) => n) };
+            scale = c.stops.map(([n, col]) => [`${fmt.format(n)}${n === top ? "+" : ""} ${c.unit}`, col]);
         } else if (c.steps) {
             colour = ["step", ["get", prop], c.steps[0].colour, ...c.steps.slice(1).flatMap(st => [st.from, st.colour])];
             rank = num;
@@ -917,18 +917,47 @@
         rows.push({ key: "", colour: missingColour, label: missingLabel, filter: missingFilter, initial: c.missing_filter });
         const defaults = Object.fromEntries(rows.filter(r => r.initial === "only" || r.initial === "hide").map(r => [r.key, r.initial]));
         return {
+            prop,
             label: c.label,
             title: c.title,
             colour: ["case", ["has", prop], colour, missingColour],
             sortKey: ["case", ["has", prop], ["+", 1, rank], 0],
             rows,
+            range,
+            scale,
             defaults,
         };
     }
 
+    // A colouring's range filter from its states ({ range: [from, to] }, either end null for
+    // no limit), or null when it has none.
+    function railwayRange(colouring, states) {
+        const r = colouring.range && states.range;
+        return Array.isArray(r) && r.length === 2 && r.some(v => typeof v === "number") ? r : null;
+    }
+
+    // Where a number sits up a range's gradient (0 at the bottom, 1 at the top), and the
+    // number at a place on it: its stops are evenly spaced, with the numbers between them
+    // spread evenly from one to the next.
+    function rangeFraction(range, value) {
+        const st = range.stops;
+        if (value <= st[0]) return 0;
+        for (let i = 1; i < st.length; i++) {
+            if (value <= st[i]) return (i - 1 + (value - st[i - 1]) / (st[i] - st[i - 1])) / (st.length - 1);
+        }
+        return 1;
+    }
+    function rangeValue(range, fraction) {
+        const st = range.stops;
+        const at = Math.min(Math.max(fraction, 0), 1) * (st.length - 1);
+        const i = Math.min(Math.floor(at), st.length - 2);
+        return st[i] + (at - i) * (st[i + 1] - st[i]);
+    }
+
     // The filter for a colouring's lines, from each row's state ({ key: "only" | "hide" },
     // others as normal): if any row is "only", just those rows' lines; never a "hide" row's.
-    // Everything (null) when no row has a state.
+    // A range leaves out lines with a number outside it (lines without one are left to the
+    // missing row). Everything (null) when no row has a state and there's no range.
     function railwayRowFilter(colouring, states) {
         const matching = state => colouring.rows.filter(r => states[r.key] === state).map(r => r.filter);
         const only = matching("only");
@@ -936,6 +965,13 @@
         const parts = [];
         if (only.length) parts.push(["any", ...only]);
         if (hide.length) parts.push(["!", ["any", ...hide]]);
+        const range = railwayRange(colouring, states);
+        if (range) {
+            const num = ["to-number", ["get", colouring.prop], 0];
+            const [from, to] = range;
+            parts.push(["any", ["!", ["has", colouring.prop]], ["all",
+                ...(from === null ? [] : [[">=", num, from]]), ...(to === null ? [] : [["<=", num, to]])]]);
+        }
         return parts.length ? ["all", ...parts] : null;
     }
 
@@ -1120,19 +1156,23 @@
             markFilteredInPicker();
         }
 
-        // Beside each colouring in the picker whose legend has rows filtered, the same icons
-        // as on its rows: an eye if some are shown alone, a crossed-out eye if some are hidden.
-        const isFiltered = name => colourings[name].rows.some(r => statesOf(name)[r.key]);
+        // Beside each colouring in the picker that is filtered, the same icons
+        // as on its rows: an eye if some are shown alone, a crossed-out eye if some are hidden,
+        // and a filter if its range is limited.
+        const isChanged = name => colourings[name].rows.some(r => statesOf(name)[r.key])
+            || Boolean(railwayRange(colourings[name], statesOf(name)));
         const PICKER_ICONS = [
             ["only", "fa-eye", "Some rows shown alone"],
             ["hide", "fa-eye-slash", "Some rows hidden"],
+            ["range", "fa-filter", "Range limited"],
         ];
         function markFilteredInPicker() {
             for (const name of Object.keys(colourings)) {
                 const label = document.querySelector(`label[for="map-railways-${name}"]`);
                 if (!label) continue;
                 label.querySelectorAll(".picker-filtered").forEach(i => i.remove());
-                const used = new Set(Object.values(statesOf(name)));
+                const used = new Set(colourings[name].rows.map(r => statesOf(name)[r.key]));
+                if (railwayRange(colourings[name], statesOf(name))) used.add("range");
                 for (const [state, icon, title] of PICKER_ICONS) {
                     if (!used.has(state)) continue;
                     const i = L.DomUtil.create("i", `fa-solid ${icon} picker-filtered`, label);
@@ -1160,8 +1200,8 @@
             }
         }
 
-        // The other colourings with rows filtered, whose filters apply here too.
-        const otherFiltered = () => Object.keys(colourings).filter(name => name !== colouring && isFiltered(name));
+        // The other colourings with rows or a range filtered, whose filters apply here too.
+        const otherFiltered = () => Object.keys(colourings).filter(name => name !== colouring && isChanged(name));
 
         function renderRailwayLegend() {
             if (colouring === "off") return legendPanel.hide();
@@ -1169,6 +1209,11 @@
             const states = statesOf(colouring);
             const anyOnly = c.rows.some(r => states[r.key] === "only");
             let html = `<div class="legend-title">${c.title}</div>`;
+            if (c.range) {
+                const bar = `<div class="gradient-dim" data-range-dim="to"></div><div class="gradient-dim" data-range-dim="from"></div>`;
+                html += gradientScale(c.scale, undefined, { bar, attrs: ` data-range-scale title="Drag to pick a range of ${escapeHtml(c.range.unit)}"` });
+                html += `<div class="legend-range" data-range-label></div>`;
+            }
             html += c.rows.map(r => {
                 const state = states[r.key] || "";
                 // Left out: hidden itself, or not picked while others are shown alone.
@@ -1180,9 +1225,10 @@
                     `<span class="swatch" style="background:${r.colour}"></span>${r.label}` +
                     (icon ? `<i class="fa-solid ${icon} legend-row-icon" aria-hidden="true"></i>` : "") + `</div>`;
             }).join("");
-            const changed = c.rows.some(r => states[r.key]);
-            html += `<div class="legend-note">Click a row: show only &rarr; hide &rarr; as normal` +
-                (changed ? ` &middot; <a href="#" data-filter-reset>show all</a>` : "") + `</div>`;
+            const reset = `<span data-filter-reset${isChanged(colouring) ? "" : " hidden"}>&middot; <a href="#">show all</a></span>`;
+            html += c.rows.length === 1 && c.range
+                ? `<div class="legend-note">Drag along the colours for a range, or click to move its nearer end &middot; click a row to filter it ${reset}</div>`
+                : `<div class="legend-note">Click a row: show only &rarr; hide &rarr; as normal ${reset}</div>`;
             const others = otherFiltered();
             if (others.length) {
                 html += `<div class="legend-note">Also filtered by ${others.map(name => colourings[name].label).join(", ")}` +
@@ -1192,7 +1238,132 @@
             if (zoom < index.detail_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for sidings and yards</div>`;
             else if (zoom < index.tracks_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for each track</div>`;
             legendPanel.show(html);
+            if (c.range) showRange(railwayRange(c, states));
         }
+
+        // The range picked on a gradient, as words: "90–125+ mph", "Up to 50 mph".
+        function rangeText(c, [from, to]) {
+            const unit = escapeHtml(c.range.unit);
+            if (from === null) return `Up to ${fmt.format(to)} ${unit}`;
+            if (to === null) return `${fmt.format(from)}${from === c.range.max ? "" : `–${fmt.format(c.range.max)}`}+ ${unit}`;
+            return from === to ? `${fmt.format(from)} ${unit}` : `${fmt.format(from)}–${fmt.format(to)} ${unit}`;
+        }
+
+        // Shades the gradient outside a range ([from, to], either null for no limit; null for
+        // none), with a line at each limited end, and says it under the gradient.
+        function showRange(range) {
+            const c = colourings[colouring];
+            const [from, to] = range || [null, null];
+            const dims = { from: [from, v => rangeFraction(c.range, v)], to: [to, v => 1 - rangeFraction(c.range, v)] };
+            for (const [end, [value, share]] of Object.entries(dims)) {
+                const dim = legendPanel.div.querySelector(`[data-range-dim="${end}"]`);
+                if (!dim) return;
+                dim.hidden = value === null;
+                if (value !== null) dim.style.height = `${share(value) * 100}%`;
+            }
+            legendPanel.div.querySelector("[data-range-label]").innerHTML = range ? rangeText(c, range) : `All ${escapeHtml(c.range.unit)}`;
+        }
+
+        // Picking a range on the gradient: dragging along it picks from where the drag starts
+        // to where it ends; a click moves the nearer end of the range (all of it, if none) to
+        // there. Pressing on one of the range's ends (its black lines) drags just that end,
+        // keeping the other. Numbers snap to the nearest 5; the gradient's ends are no limit.
+        const RANGE_GRAB = 6;  // px either side of an end's line that picks it up
+        const RANGE_SNAP = 5;
+        let rangeDrag = null;
+        function rangeAt(e) {
+            const c = colourings[colouring];
+            const bar = rangeDrag.scale.querySelector(".gradient-bar").getBoundingClientRect();
+            const value = rangeValue(c.range, 1 - (e.clientY - bar.top) / bar.height);
+            return Math.min(Math.max(Math.round(value / RANGE_SNAP) * RANGE_SNAP, c.range.min), c.range.max);
+        }
+        function rangeOf(c, a, b) {
+            const [lo, hi] = a <= b ? [a, b] : [b, a];
+            const range = [lo <= c.range.min ? null : lo, hi >= c.range.max ? null : hi];
+            return range[0] === null && range[1] === null ? null : range;
+        }
+        // From the range as the drag started: while dragging, the map already shows the new one.
+        function rangePicked(e) {
+            const c = colourings[colouring];
+            const at = rangeAt(e);
+            const [from, to] = rangeDrag.initial || [null, null];
+            const lo = from === null ? c.range.min : from;
+            const hi = to === null ? c.range.max : to;
+            if (rangeDrag.end) {
+                if (!rangeDrag.moved) return rangeDrag.initial;
+                return rangeDrag.end === "from" ? rangeOf(c, at, hi) : rangeOf(c, lo, at);
+            }
+            if (rangeDrag.moved) return rangeOf(c, rangeDrag.start, at);
+            const lower = at < lo || (at <= hi && at - lo < hi - at);
+            return lower ? rangeOf(c, at, hi) : rangeOf(c, lo, at);
+        }
+        legendPanel.div.addEventListener("pointerdown", e => {
+            const scale = e.target.closest("[data-range-scale]");
+            if (!scale || colouring === "off" || !colourings[colouring].range || e.button !== 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            scale.setPointerCapture(e.pointerId);
+            const c = colourings[colouring];
+            rangeDrag = {
+                scale, y: e.clientY, moved: false, saved: filters[colouring],
+                initial: railwayRange(c, statesOf(colouring)),
+            };
+            rangeDrag.start = rangeAt(e);
+            // On an end's line (a limited end only: the others have none): drag that end.
+            const bar = scale.querySelector(".gradient-bar").getBoundingClientRect();
+            const lineY = value => bar.top + (1 - rangeFraction(c.range, value)) * bar.height;
+            const [from, to] = rangeDrag.initial || [null, null];
+            const near = [["to", to], ["from", from]]
+                .filter(([, v]) => v !== null)
+                .map(([end, v]) => [end, Math.abs(e.clientY - lineY(v))])
+                .filter(([, d]) => d <= RANGE_GRAB)
+                .sort((a, b) => a[1] - b[1]);
+            if (near.length) rangeDrag.end = near[0][0];
+        });
+        const withRange = range => {
+            const states = { ...statesOf(colouring) };
+            if (range) states.range = range;
+            else delete states.range;
+            return states;
+        };
+        // While dragging, the map follows the range (once a frame, and only when it changes);
+        // it's saved, and the legend redrawn, on letting go.
+        let previewFrame = null;
+        function previewRange(range) {
+            const key = JSON.stringify(range);
+            if (key === rangeDrag.shown) return;
+            rangeDrag.shown = key;
+            filters[colouring] = withRange(range);
+            if (previewFrame === null) {
+                previewFrame = requestAnimationFrame(() => {
+                    previewFrame = null;
+                    styleReady.then(applyFilter);
+                });
+            }
+        }
+        legendPanel.div.addEventListener("pointermove", e => {
+            if (!rangeDrag) return;
+            if (Math.abs(e.clientY - rangeDrag.y) > 3) rangeDrag.moved = true;
+            if (!rangeDrag.moved) return;
+            const range = rangePicked(e);
+            showRange(range);
+            previewRange(range);
+        });
+        legendPanel.div.addEventListener("pointerup", e => {
+            if (!rangeDrag) return;
+            const range = rangePicked(e);
+            rangeDrag = null;
+            setStates(withRange(range));
+        });
+        // Called off: back to the range as it was.
+        legendPanel.div.addEventListener("pointercancel", () => {
+            if (!rangeDrag) return;
+            if (rangeDrag.saved === undefined) delete filters[colouring];
+            else filters[colouring] = rangeDrag.saved;
+            rangeDrag = null;
+            styleReady.then(applyFilter);
+            showRange(railwayRange(colourings[colouring], statesOf(colouring)));
+        });
 
         // Each click moves a row on: shown as normal -> shown alone -> hidden -> as normal.
         const NEXT_STATE = { "": "only", only: "hide", hide: "" };

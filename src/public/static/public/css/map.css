@@ -43,7 +43,7 @@ html, body { height: 100%; margin: 0; }
 .map-legend .legend-row-only { font-weight: 600; }
 .map-legend .legend-row-icon { margin-left: 6px; font-size: 11px; color: #666; }
 .gradient-scale { display: flex; gap: 6px; height: 160px; margin: 12px 0 8px; }
-.gradient-bar { width: 16px; border: 1px solid rgba(0, 0, 0, 0.15); }
+.gradient-bar { position: relative; width: 16px; border: 1px solid rgba(0, 0, 0, 0.15); }
 .gradient-labels {
     display: flex;
     flex-direction: column;
@@ -51,3 +51,10 @@ html, body { height: 100%; margin: 0; }
     margin: -0.6em 0;
 }
 .picker-filtered { margin-left: 6px; font-size: 11px; color: #666; }
+/* A smooth scale's range filter, picked by dragging along its gradient */
+[data-range-scale] { cursor: ns-resize; touch-action: none; user-select: none; }
+[data-range-scale] .gradient-bar { width: 22px; }
+.gradient-dim { position: absolute; left: 0; right: 0; background: rgba(255, 255, 255, 0.8); }
+.gradient-dim[data-range-dim="to"] { top: 0; border-bottom: 2px solid #222; }
+.gradient-dim[data-range-dim="from"] { bottom: 0; border-top: 2px solid #222; }
+.legend-range { font-weight: 600; margin: 0 0 4px; }
