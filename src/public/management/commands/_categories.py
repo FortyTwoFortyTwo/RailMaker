@@ -37,6 +37,9 @@ def load_categories(path=CATEGORIES_PATH):
       steps         instead of values, for a number in bands (route_tracks): [{from, label,
                     colour}, ...], lowest first
       missing       [label, colour] for a line without one (default "Not recorded")
+      filter        on a value or step: "only" or "hide", how the map's legend filters its
+                    lines until the user changes that category's rows (or after a hard
+                    refresh); missing_filter does the same for the missing row
       sections      how a route section gets it from its tracks: cut (sections are cut where
                     it changes), most (what most of them have), or first (the first value, in
                     legend order, any of them has); absent if sections don't have it
@@ -45,8 +48,11 @@ def load_categories(path=CATEGORIES_PATH):
                     its label) and hover_tag (a copied tag shown instead, where the way has it)
     """
     categories = json.loads(path.read_text(encoding="utf-8"))
-    for c in categories.values():
+    for prop, c in categories.items():
         c.setdefault("missing", ["Not recorded", NOT_RECORDED])
+        for entry in [*c.get("values", ()), *c.get("steps", ()), {"filter": c.get("missing_filter")}]:
+            if entry.get("filter") not in (None, "only", "hide"):
+                raise ValueError(f'{path.name}: {prop} has filter {entry["filter"]!r}; use "only" or "hide"')
     _compile_rules(categories, path)
     return categories
 

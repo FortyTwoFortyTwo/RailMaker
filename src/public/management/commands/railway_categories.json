@@ -38,6 +38,7 @@
         "sections": "most",
         "hover": "infra",
         "hover_tag": "operator",
+        "missing_filter": "hide",
         "values": [
             {"value": "network_rail", "label": "Network Rail", "colour": "#1f77b4", "when": [{"operator": {"contains": ["network rail"]}}]},
             {"value": "hs1", "label": "HS1 (High Speed 1)", "colour": "#d62728", "when": [{"operator": {"contains": ["hs1", "high speed 1"]}}]},
@@ -46,7 +47,7 @@
             {"value": "london_underground", "label": "London Underground", "colour": "#e377c2", "when": [{"operator": {"contains": ["london underground"]}}]},
             {"value": "tfl", "label": "Other TfL (DLR, Overground, ...)", "colour": "#17becf", "when": [{"operator": {"contains": ["transport for london", "docklands", "london overground", "tfl"]}}]},
             {"value": "metro", "label": "Metro and light rail", "colour": "#ff7f0e", "when": [{"operator": {"contains": ["metrolink", "nexus", "metro", "strathclyde", "spt", "supertram", "tram"]}}]},
-            {"value": "other", "label": "Other (mostly heritage railways)", "colour": "#9467bd", "when": [{"operator": "*"}]}
+            {"value": "other", "label": "Other (mostly heritage railways)", "colour": "#9467bd", "filter": "hide", "when": [{"operator": "*"}]}
         ]
     },
     "protection": {

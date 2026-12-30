@@ -46,6 +46,13 @@ class PageTests(TestCase):
         self.assertContains(response, "public/data/oa/index.json")
         self.assertContains(response, "public/data/railways/index.json")
 
+    def test_hard_refresh_resets_railway_filters(self):
+        url = reverse("public:index")
+        self.assertNotContains(self.client.get(url), "data-reset-filters")
+        self.assertNotContains(self.client.get(url, HTTP_CACHE_CONTROL="max-age=0"), "data-reset-filters")
+        self.assertContains(self.client.get(url, HTTP_CACHE_CONTROL="no-cache"), "data-reset-filters")
+        self.assertContains(self.client.get(url, HTTP_PRAGMA="no-cache"), "data-reset-filters")
+
     def test_map_code_files_exist(self):
         for path in ("leaflet/leaflet.js", "maplibre/maplibre-gl.js", "maplibre/maplibre-gl.css",
                      "maplibre-gl-leaflet/leaflet-maplibre-gl.js",
@@ -230,6 +237,17 @@ class RailwayTagTests(SimpleTestCase):
         for c in map_categories().values():
             for v in c.get("values", ()):
                 self.assertNotIn("when", v)
+
+    def test_default_filters(self):
+        """The operator legend starts with other operators and unrecorded lines hidden."""
+        owner = map_categories()["owner"]
+        self.assertEqual([v["value"] for v in owner["values"] if v.get("filter") == "hide"], ["other"])
+        self.assertEqual(owner["missing_filter"], "hide")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "railway_categories.json"
+            path.write_text(json.dumps({"x": {"values": [{"value": "a", "filter": "hidden"}]}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_categories(path)
 
     def test_kinds_usage_and_service(self):
         self.assertIn("rail", RAILWAY_TAG_VALUES)

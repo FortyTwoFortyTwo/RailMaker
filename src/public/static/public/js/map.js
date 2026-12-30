@@ -773,6 +773,7 @@
     map.getPane("railways").style.pointerEvents = "none";
 
     const RAILWAYS_STORAGE_KEY = "railmaker.railways";
+    const RAILWAYS_FILTER_STORAGE_KEY = "railmaker.railways.filters";
     const RAILWAYS_ATTRIBUTION = 'Railways &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
     const RAILWAY_BLOCK_CACHE_LIMIT = 96;
     // MapLibre zooms run one below Leaflet's here (512 px tiles against 256 px).
@@ -784,29 +785,71 @@
     // A line without the property, or with another value, is drawn as c.missing.
     // Where lines overlap, the one ranked higher is drawn on top: a bigger number (more
     // tracks, a higher speed), or a value nearer the top of the list; a missing one under all.
+    // rows are the legend's entries that lines can be filtered by: { key, colour, label,
+    // filter }, the filter a MapLibre expression matching the lines the row stands for. A
+    // smooth scale (stops) is shown as bands between its stops, so each can be picked.
+    // defaults are the rows' filter states until the user changes them: index.json's filter
+    // on a value or step ("only" or "hide"), and missing_filter for the missing row.
     function railwayColouring(prop, c) {
         const [missingLabel, missingColour] = c.missing;
-        let colour, body, rank;
+        const num = ["to-number", ["get", prop], 0];
+        // From one number up to the next (the first from anything below, the last to anything
+        // above), as the colour expressions draw them.
+        const between = (from, to, first) => ["all", ["has", prop],
+            ...(first ? [] : [[">=", num, from]]), ...(to === undefined ? [] : [["<", num, to]])];
+        let colour, rank, rows;
         if (c.stops) {
-            const top = c.stops[c.stops.length - 1][0];
             colour = ["interpolate", ["linear"], ["get", prop], ...c.stops.flat()];
-            rank = ["to-number", ["get", prop], 0];
-            body = gradientScale(c.stops.map(([n, col]) => [`${fmt.format(n)}${n === top ? "+" : ""} ${c.unit}`, col]));
+            rank = num;
+            rows = c.stops.map(([n, col], i) => {
+                const next = (c.stops[i + 1] || [])[0];
+                return {
+                    key: String(n), colour: col, filter: between(n, next, i === 0),
+                    label: next === undefined ? `${fmt.format(n)}+ ${c.unit}` : `${fmt.format(n)}–${fmt.format(next)} ${c.unit}`,
+                };
+            }).reverse();
         } else if (c.steps) {
             colour = ["step", ["get", prop], c.steps[0].colour, ...c.steps.slice(1).flatMap(st => [st.from, st.colour])];
-            rank = ["to-number", ["get", prop], 0];
-            body = c.steps.slice().reverse().map(st => swatchRow(st.colour, st.label)).join("");
+            rank = num;
+            rows = c.steps.map((st, i) => ({
+                key: String(st.from), colour: st.colour, label: st.label, initial: st.filter,
+                filter: between(st.from, (c.steps[i + 1] || {}).from, i === 0),
+            })).reverse();
         } else {
             colour = ["match", ["get", prop], ...c.values.flatMap(v => [v.value, v.colour]), missingColour];
             rank = ["match", ["get", prop], ...c.values.flatMap((v, i) => [v.value, c.values.length - i]), 0];
-            body = c.values.map(v => swatchRow(v.colour, v.typical ? `${v.label} (${v.typical})` : v.label)).join("");
+            rows = c.values.map(v => ({
+                key: v.value, colour: v.colour, label: v.typical ? `${v.label} (${v.typical})` : v.label, initial: v.filter,
+                filter: ["==", ["get", prop], v.value],
+            }));
         }
+        // Drawn in the missing colour: no value, or (for a list) one that isn't in it.
+        const missingFilter = c.values
+            ? ["!", ["in", ["get", prop], ["literal", c.values.map(v => v.value)]]]
+            : ["!", ["has", prop]];
+        rows.push({ key: "", colour: missingColour, label: missingLabel, filter: missingFilter, initial: c.missing_filter });
+        const defaults = Object.fromEntries(rows.filter(r => r.initial === "only" || r.initial === "hide").map(r => [r.key, r.initial]));
         return {
             label: c.label,
+            title: c.title,
             colour: ["case", ["has", prop], colour, missingColour],
             sortKey: ["case", ["has", prop], ["+", 1, rank], 0],
-            legend: () => `<div class="legend-title">${c.title}</div>${body}${swatchRow(missingColour, missingLabel)}`,
+            rows,
+            defaults,
         };
+    }
+
+    // The filter for a colouring's lines, from each row's state ({ key: "only" | "hide" },
+    // others as normal): if any row is "only", just those rows' lines; never a "hide" row's.
+    // Everything (null) when no row has a state.
+    function railwayRowFilter(colouring, states) {
+        const matching = state => colouring.rows.filter(r => states[r.key] === state).map(r => r.filter);
+        const only = matching("only");
+        const hide = matching("hide");
+        const parts = [];
+        if (only.length) parts.push(["any", ...only]);
+        if (hide.length) parts.push(["!", ["any", ...hide]]);
+        return parts.length ? ["all", ...parts] : null;
     }
 
     // Every colouring, from index.json's categories in their order (those marked picker: false
@@ -838,7 +881,10 @@
     // Bridges and tunnels, shown only when colouring by them, go over the sections (which
     // have none): from the overview's own, then the detail tracks'. From tracks_min_zoom the
     // tracks themselves are coloured by theirs.
-    // [id, source, filter, from zoom, to zoom, width scale, only when colouring by]
+    // Route sections record everything but bridges and tunnels; the overview's own bridges
+    // and tunnels record only that (carries "struct"), so the legend's filters for other
+    // categories leave them alone, and its bridge and tunnel filter leaves sections alone.
+    // [id, source, filter, from zoom, to zoom, width scale, only when colouring by, carries]
     function railwayLayerGroups(manifest) {
         const detail = manifest.detail_min_zoom;
         const tracks = manifest.tracks_min_zoom;
@@ -847,10 +893,10 @@
         const isTrack = ["all", ["!", isSection], ["!", isService]];
         return [
             ["detail-service", "detail", isService, detail, undefined, 0.6],
-            ["overview-sections", "overview", isSection, undefined, detail, 1],
-            ["detail-sections", "detail", isSection, detail, tracks, 1],
+            ["overview-sections", "overview", isSection, undefined, detail, 1, undefined, "no-struct"],
+            ["detail-sections", "detail", isSection, detail, tracks, 1, undefined, "no-struct"],
             ["detail-tracks", "detail", isTrack, tracks, undefined, 1],
-            ["overview-structures", "overview", ["has", "st"], undefined, detail, 1.6, "struct"],
+            ["overview-structures", "overview", ["has", "st"], undefined, detail, 1.6, "struct", "struct"],
             ["detail-structures", "detail", ["all", isTrack, ["has", "struct"]], detail, tracks, 1.6, "struct"],
         ];
     }
@@ -858,9 +904,9 @@
     // Outlines first, under every line, so an outline never covers the line next to it.
     function railwayLayers(manifest, colouring) {
         const groups = railwayLayerGroups(manifest);
-        const layer = ([id, source, filter, minzoom, maxzoom, , only], suffix, paint) => {
+        const layer = ([id, source, filter, minzoom, maxzoom, , only, carries], suffix, paint) => {
             const l = {
-                id: `${id}-${suffix}`, type: "line", source, paint, metadata: { only },
+                id: `${id}-${suffix}`, type: "line", source, paint, metadata: { only, carries },
                 layout: { "line-cap": only ? "butt" : "round", "line-join": "round", visibility: only ? "none" : "visible" },
             };
             if (filter) l.filter = filter;
@@ -962,18 +1008,144 @@
                     gl.setPaintProperty(id, "line-color", colourings[colouring].colour);
                     gl.setLayoutProperty(id, "line-sort-key", colourings[colouring].sortKey);
                 }
+                applyFilter();
                 updateDetail();
             });
         }
 
+        // Each colouring's legend rows that are shown alone or hidden: { colouring: { key:
+        // "only" | "hide" } }, remembered. A row without one is shown as normal. A colouring
+        // the user hasn't changed has index.json's defaults. A hard refresh starts afresh:
+        // the server marks the page when the browser bypassed its cache.
+        let filters = {};
+        if ("resetFilters" in mapEl.dataset) saveSetting(RAILWAYS_FILTER_STORAGE_KEY, "{}");
+        try { filters = JSON.parse(loadSetting(RAILWAYS_FILTER_STORAGE_KEY)) || {}; } catch (e) { /* none saved */ }
+        const statesOf = name => {
+            const f = filters[name];
+            return f && typeof f === "object" && !Array.isArray(f) ? f : colourings[name].defaults;
+        };
+        function setStates(states) {
+            filters[colouring] = states;
+            saveSetting(RAILWAYS_FILTER_STORAGE_KEY, JSON.stringify(filters));
+            styleReady.then(applyFilter);
+            lineInfo.hide();
+            renderRailwayLegend();
+            markFilteredInPicker();
+        }
+
+        // Beside each colouring in the picker whose legend has rows filtered, the same icons
+        // as on its rows: an eye if some are shown alone, a crossed-out eye if some are hidden.
+        const isFiltered = name => colourings[name].rows.some(r => statesOf(name)[r.key]);
+        const PICKER_ICONS = [
+            ["only", "fa-eye", "Some rows shown alone"],
+            ["hide", "fa-eye-slash", "Some rows hidden"],
+        ];
+        function markFilteredInPicker() {
+            for (const name of Object.keys(colourings)) {
+                const label = document.querySelector(`label[for="map-railways-${name}"]`);
+                if (!label) continue;
+                label.querySelectorAll(".picker-filtered").forEach(i => i.remove());
+                const used = new Set(Object.values(statesOf(name)));
+                for (const [state, icon, title] of PICKER_ICONS) {
+                    if (!used.has(state)) continue;
+                    const i = L.DomUtil.create("i", `fa-solid ${icon} picker-filtered`, label);
+                    i.title = title;
+                    i.setAttribute("aria-label", title);
+                }
+            }
+        }
+
+        // Each layer's own filter, and on top of it every colouring's legend filter, not just
+        // the one shown, so lines left out in one stay out when colouring by another (casings
+        // too, so a hidden line leaves no outline behind). A layer whose lines don't record a
+        // category isn't filtered by it.
+        const records = (l, prop) => l.metadata.carries === "struct" ? prop === "struct"
+            : l.metadata.carries === "no-struct" ? prop !== "struct" : true;
+        function applyFilter() {
+            const gl = glMap();
+            if (!gl || colouring === "off") return;
+            const extras = Object.entries(colourings)
+                .map(([name, c]) => [name, railwayRowFilter(c, statesOf(name))])
+                .filter(([, f]) => f);
+            for (const l of layers) {
+                const parts = [l.filter, ...extras.filter(([name]) => records(l, name)).map(([, f]) => f)].filter(Boolean);
+                gl.setFilter(l.id, parts.length > 1 ? ["all", ...parts] : parts[0] || null);
+            }
+        }
+
+        // The other colourings with rows filtered, whose filters apply here too.
+        const otherFiltered = () => Object.keys(colourings).filter(name => name !== colouring && isFiltered(name));
+
         function renderRailwayLegend() {
             if (colouring === "off") return legendPanel.hide();
-            let html = colourings[colouring].legend();
+            const c = colourings[colouring];
+            const states = statesOf(colouring);
+            const anyOnly = c.rows.some(r => states[r.key] === "only");
+            let html = `<div class="legend-title">${c.title}</div>`;
+            html += c.rows.map(r => {
+                const state = states[r.key] || "";
+                // Left out: hidden itself, or not picked while others are shown alone.
+                const off = state === "hide" || (anyOnly && state !== "only");
+                const icon = { only: "fa-eye", hide: "fa-eye-slash" }[state];
+                const says = { only: "shown alone", hide: "hidden" }[state] || "shown";
+                return `<div class="legend-row${off ? " legend-row-off" : ""}${state ? ` legend-row-${state}` : ""}" role="button" tabindex="0"` +
+                    ` aria-label="${escapeHtml(r.label)}: ${says}" data-filter-key="${escapeHtml(r.key)}">` +
+                    `<span class="swatch" style="background:${r.colour}"></span>${r.label}` +
+                    (icon ? `<i class="fa-solid ${icon} legend-row-icon" aria-hidden="true"></i>` : "") + `</div>`;
+            }).join("");
+            const changed = c.rows.some(r => states[r.key]);
+            html += `<div class="legend-note">Click a row: show only &rarr; hide &rarr; as normal` +
+                (changed ? ` &middot; <a href="#" data-filter-reset>show all</a>` : "") + `</div>`;
+            const others = otherFiltered();
+            if (others.length) {
+                html += `<div class="legend-note">Also filtered by ${others.map(name => colourings[name].label).join(", ")}` +
+                    ` &middot; <a href="#" data-filter-reset-others>clear</a></div>`;
+            }
             const zoom = map.getZoom();
             if (zoom < index.detail_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for sidings and yards</div>`;
             else if (zoom < index.tracks_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for each track</div>`;
             legendPanel.show(html);
         }
+
+        // Each click moves a row on: shown as normal -> shown alone -> hidden -> as normal.
+        const NEXT_STATE = { "": "only", only: "hide", hide: "" };
+        function legendClick(target) {
+            if (colouring === "off") return false;
+            if (target.closest("[data-filter-reset]")) {
+                setStates({});
+                return true;
+            }
+            if (target.closest("[data-filter-reset-others]")) {
+                // Set to none, not forgotten, or their defaults would come back.
+                filters = Object.fromEntries(Object.keys(colourings).map(name => [name, name === colouring ? statesOf(name) : {}]));
+                setStates(statesOf(colouring));
+                return true;
+            }
+            const row = target.closest("[data-filter-key]");
+            if (!row) return false;
+            const key = row.dataset.filterKey;
+            const states = { ...statesOf(colouring) };
+            const next = NEXT_STATE[states[key] || ""];
+            if (next) states[key] = next;
+            else delete states[key];
+            setStates(states);
+            return true;
+        }
+        L.DomEvent.disableClickPropagation(legendPanel.div);
+        L.DomEvent.disableScrollPropagation(legendPanel.div);
+        legendPanel.div.addEventListener("click", e => {
+            if (legendClick(e.target)) e.preventDefault();
+        });
+        legendPanel.div.addEventListener("keydown", e => {
+            if ((e.key === "Enter" || e.key === " ") && e.target.closest("[data-filter-key]")) {
+                e.preventDefault();
+                const key = e.target.closest("[data-filter-key]").dataset.filterKey;
+                legendClick(e.target);
+                // The legend is redrawn: keep the keyboard on the same row.
+                const again = [...legendPanel.div.querySelectorAll("[data-filter-key]")].find(r => r.dataset.filterKey === key);
+                if (again) again.focus();
+            }
+        });
 
         function set(name) {
             if (name !== "off" && !Object.hasOwn(colourings, name)) name = Object.keys(colourings)[0];
@@ -1078,6 +1250,7 @@
                 for (const [name, c] of Object.entries(colourings)) options[name] = c.label;
                 radioPicker("Railways", "railways", options, set);
                 set(loadSetting(RAILWAYS_STORAGE_KEY));
+                markFilteredInPicker();
             }).catch(err => {
                 console.error(err);
                 lineInfo.show("Couldn't load the railway data.");

@@ -28,6 +28,20 @@ html, body { height: 100%; margin: 0; }
     vertical-align: -1px;
     border: 1px solid rgba(0, 0, 0, 0.15);
 }
+/* Railway legend rows: each click cycles shown alone -> hidden -> as normal */
+.map-legend .legend-row {
+    cursor: pointer;
+    border-radius: 3px;
+    margin: 0 -4px;
+    padding: 0 4px;
+    user-select: none;
+}
+.map-legend .legend-row:hover { background: rgba(0, 0, 0, 0.06); }
+.map-legend .legend-row:focus-visible { outline: 2px solid #0d6efd; }
+.map-legend .legend-row-off { color: #999; text-decoration: line-through; }
+.map-legend .legend-row-off .swatch { opacity: 0.3; }
+.map-legend .legend-row-only { font-weight: 600; }
+.map-legend .legend-row-icon { margin-left: 6px; font-size: 11px; color: #666; }
 .gradient-scale { display: flex; gap: 6px; height: 160px; margin: 12px 0 8px; }
 .gradient-bar { width: 16px; border: 1px solid rgba(0, 0, 0, 0.15); }
 .gradient-labels {
@@ -36,3 +50,4 @@ html, body { height: 100%; margin: 0; }
     justify-content: space-between;
     margin: -0.6em 0;
 }
+.picker-filtered { margin-left: 6px; font-size: 11px; color: #666; }
