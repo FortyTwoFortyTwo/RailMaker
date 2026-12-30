@@ -782,23 +782,29 @@
     // blended between; past the top is drawn as it), steps ([{ from, label, colour }], each
     // from its number up to the next's) or values ([{ value, label, colour, typical? }]).
     // A line without the property, or with another value, is drawn as c.missing.
+    // Where lines overlap, the one ranked higher is drawn on top: a bigger number (more
+    // tracks, a higher speed), or a value nearer the top of the list; a missing one under all.
     function railwayColouring(prop, c) {
         const [missingLabel, missingColour] = c.missing;
-        let colour, body;
+        let colour, body, rank;
         if (c.stops) {
             const top = c.stops[c.stops.length - 1][0];
             colour = ["interpolate", ["linear"], ["get", prop], ...c.stops.flat()];
+            rank = ["to-number", ["get", prop], 0];
             body = gradientScale(c.stops.map(([n, col]) => [`${fmt.format(n)}${n === top ? "+" : ""} ${c.unit}`, col]));
         } else if (c.steps) {
             colour = ["step", ["get", prop], c.steps[0].colour, ...c.steps.slice(1).flatMap(st => [st.from, st.colour])];
+            rank = ["to-number", ["get", prop], 0];
             body = c.steps.slice().reverse().map(st => swatchRow(st.colour, st.label)).join("");
         } else {
             colour = ["match", ["get", prop], ...c.values.flatMap(v => [v.value, v.colour]), missingColour];
+            rank = ["match", ["get", prop], ...c.values.flatMap((v, i) => [v.value, c.values.length - i]), 0];
             body = c.values.map(v => swatchRow(v.colour, v.typical ? `${v.label} (${v.typical})` : v.label)).join("");
         }
         return {
             label: c.label,
             colour: ["case", ["has", prop], colour, missingColour],
+            sortKey: ["case", ["has", prop], ["+", 1, rank], 0],
             legend: () => `<div class="legend-title">${c.title}</div>${body}${swatchRow(missingColour, missingLabel)}`,
         };
     }
@@ -827,7 +833,8 @@
 
     // What's drawn at each zoom: route sections (one line per route, as wide as its track
     // count) up to tracks_min_zoom, then the tracks themselves; sidings and yards from the
-    // detail zoom. Each gets a dark outline so it stands out from the roads and colour layers.
+    // detail zoom, under the rest so a crossover never draws across the route it joins. Each
+    // gets a dark outline so it stands out from the roads and colour layers.
     // Bridges and tunnels, shown only when colouring by them, go over the sections (which
     // have none): from the overview's own, then the detail tracks'. From tracks_min_zoom the
     // tracks themselves are coloured by theirs.
@@ -839,9 +846,9 @@
         const isService = ["has", "service"];
         const isTrack = ["all", ["!", isSection], ["!", isService]];
         return [
+            ["detail-service", "detail", isService, detail, undefined, 0.6],
             ["overview-sections", "overview", isSection, undefined, detail, 1],
             ["detail-sections", "detail", isSection, detail, tracks, 1],
-            ["detail-service", "detail", isService, detail, undefined, 0.6],
             ["detail-tracks", "detail", isTrack, tracks, undefined, 1],
             ["overview-structures", "overview", ["has", "st"], undefined, detail, 1.6, "struct"],
             ["detail-structures", "detail", ["all", isTrack, ["has", "struct"]], detail, tracks, 1.6, "struct"],
@@ -849,7 +856,7 @@
     }
 
     // Outlines first, under every line, so an outline never covers the line next to it.
-    function railwayLayers(manifest, colour) {
+    function railwayLayers(manifest, colouring) {
         const groups = railwayLayerGroups(manifest);
         const layer = ([id, source, filter, minzoom, maxzoom, , only], suffix, paint) => {
             const l = {
@@ -865,7 +872,11 @@
             ...groups.map(g => layer(g, "casing", {
                 "line-color": "#1a1a1a", "line-opacity": 0.75, "line-width": railwayWidth(g[5], 1),
             })),
-            ...groups.map(g => layer(g, "line", { "line-color": colour, "line-width": railwayWidth(g[5]) })),
+            ...groups.map(g => {
+                const l = layer(g, "line", { "line-color": colouring.colour, "line-width": railwayWidth(g[5]) });
+                l.layout["line-sort-key"] = colouring.sortKey;
+                return l;
+            }),
         ];
     }
 
@@ -919,7 +930,7 @@
         }
 
         function create() {
-            layers = railwayLayers(index, colourings[colouring].colour);
+            layers = railwayLayers(index, colourings[colouring]);
             lineIds = layers.map(l => l.id).filter(id => id.endsWith("-line"));
             layer = L.maplibreGL({ pane: "railways", style: {
                 version: 8,
@@ -947,7 +958,10 @@
                     gl.setLayoutProperty(l.id, "visibility", shown ? "visible" : "none");
                 }
                 if (!on) return;
-                for (const id of lineIds) gl.setPaintProperty(id, "line-color", colourings[colouring].colour);
+                for (const id of lineIds) {
+                    gl.setPaintProperty(id, "line-color", colourings[colouring].colour);
+                    gl.setLayoutProperty(id, "line-sort-key", colourings[colouring].sortKey);
+                }
                 updateDetail();
             });
         }

@@ -291,6 +291,9 @@ class RailwayTagTests(SimpleTestCase):
             "id": 42, "kind": "rail", "tracks": 1, "route_tracks": 4, "elec": "ac_overhead", "mph": 125,
             "name": "West Coast Main Line", "usage": "main", "volts": "25000", "elr": "LEC1", "track": "Up Fast",
         })
+        # A named track tagged with the route's count is still one track, on a 4-track route.
+        named = railway_properties(43, {"railway": "rail", "railway:track_ref": "Down Main", "tracks": "4"})
+        self.assertEqual((named["tracks"], named["route_tracks"]), (1, 4))
         siding = railway_properties(7, {"railway": "rail", "service": "siding", "maxspeed:forward": "15 mph"})
         self.assertEqual(siding["service"], "siding")
         self.assertEqual(siding["mph"], 15)

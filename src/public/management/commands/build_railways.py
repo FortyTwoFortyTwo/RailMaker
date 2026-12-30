@@ -126,7 +126,10 @@ def parse_route_tracks(passenger_lines, tracks):
 
 def railway_properties(osm_id, tags):
     """The map's properties for one railway way, from its OSM tags (a dict)."""
-    props = {"id": osm_id, "tracks": parse_tracks(tags.get("tracks")), **copied_tags(tags)}
+    # A way naming its track (railway:track_ref, "Up Main") is that one track, whatever its
+    # tracks tag says: some carry the route's count there, and would be drawn as wide as it.
+    tracks = 1 if tags.get("railway:track_ref") else parse_tracks(tags.get("tracks"))
+    props = {"id": osm_id, "tracks": tracks, **copied_tags(tags)}
     speed = parse_speed_mph(tags.get("maxspeed"))
     if speed is None:  # some lines tag each direction instead
         speeds = [parse_speed_mph(tags.get(k)) for k in ("maxspeed:forward", "maxspeed:backward")]
