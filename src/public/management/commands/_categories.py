@@ -11,6 +11,7 @@ them from its tracks:
 import json
 import re
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 NOT_RECORDED = "#a0a0a0"
@@ -58,9 +59,10 @@ def _first_number(value):
         return None
 
 
+@lru_cache(maxsize=4096)  # the same few values ("W6A, W7", "contact_line") come up again and again
 def _list_items(value):
     """The items of an OSM list value ("W6A, W7*; W8"), lowercased, without footnote stars."""
-    return {item.strip().rstrip("*").lower() for item in re.split(r"[,;]", value)}
+    return frozenset(item.strip().rstrip("*").lower() for item in re.split(r"[,;]", value))
 
 
 def _compile_test(test, path):

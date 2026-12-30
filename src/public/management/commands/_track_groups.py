@@ -36,6 +36,7 @@ import math
 from collections import Counter, defaultdict
 
 from ._categories import CUT_CATEGORIES, cut_values, mode, section_values
+from ._parallel import parallel_map
 
 SAMPLE_M = 25.0
 REACH_M = 40.0
@@ -46,6 +47,8 @@ JOIN_M = 35.0
 MIN_SECTION_M = 300.0       # platform loops are often 200-300 m
 MIN_RUN_M = 30.0
 CELL_M = 25.0
+PARALLEL_MIN_GROUPS = 200   # fewer routes than this are grouped in this process: starting
+                            # worker processes costs more than it saves
 
 _PARALLEL_COS = math.cos(math.radians(PARALLEL_DEG))
 
@@ -323,12 +326,23 @@ def _section_props(key, members):
     return props
 
 
+def _group_one(tracks):
+    """_group_sections for one group, returning what it adds to: (sections, pairs,
+    measured_counts). A worker process's job, so it shares nothing with the others."""
+    pairs, measured_counts = Counter(), defaultdict(Counter)
+    return _group_sections(tracks, pairs, measured_counts), pairs, measured_counts
+
+
 def group_tracks(railways, log=None):
     """Route sections for the running lines among [(props, coords), ...].
 
     Also gives each running track without a tagged route_tracks the count of the sections it
     runs along most. Returns ([(props, [[lon, lat], ...]), ...], pairs), where pairs counts
     (tagged, measured) track counts at the points that have a tagged one.
+
+    Routes are grouped independently, so with PARALLEL_MIN_GROUPS or more they're shared out
+    between worker processes (see parallel_map). The results come back in the routes' order,
+    so they're the same either way.
     """
     groups = defaultdict(list)
     for props, coords in railways:
@@ -337,10 +351,12 @@ def group_tracks(railways, log=None):
     pairs = Counter()
     measured_counts = defaultdict(Counter)
     sections = []
-    for n, tracks in enumerate(groups.values(), 1):
-        sections.extend(_group_sections(tracks, pairs, measured_counts))
-        if log and n % 500 == 0:
-            log(f"  grouped {n:,} of {len(groups):,} routes")
+    for group_sections, group_pairs, group_counts in parallel_map(
+            _group_one, groups.values(), PARALLEL_MIN_GROUPS, chunksize=16):
+        sections.extend(group_sections)
+        pairs.update(group_pairs)
+        for way_id, counts in group_counts.items():
+            measured_counts[way_id].update(counts)
     filled = 0
     for props, _ in railways:
         counts = measured_counts.get(props.get("id"))

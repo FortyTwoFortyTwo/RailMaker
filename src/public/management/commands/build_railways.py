@@ -57,6 +57,7 @@ it between runs instead; delete it from there to pick up newer data.
 
 import json
 import math
+import pickle
 import re
 import shutil
 import tempfile
@@ -67,6 +68,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from ._categories import CLASSIFIED, RAILWAY_TAG_VALUES, SECTION_PROPS, classify, copied_tags, map_categories
+from ._parallel import parallel_map
 from ._sources import CACHE_DIR_HELP, DATA_DIR, download
 from ._track_groups import agreement, group_tracks, metres_per_degree, point_segment
 
@@ -77,6 +79,7 @@ COORD_DECIMALS = 5          # ~1 m
 OVERVIEW_COORD_DECIMALS = 4 # ~10 m
 OVERVIEW_CELL_DEG = 1.0
 OVERVIEW_STRUCT_MIN_M = 150  # shorter bridges and tunnels only appear from detail_min_zoom
+PARALLEL_MIN_LINES = 2000    # fewer lines than this are simplified without worker processes
 OVERVIEW_PROPS = ("sec", "tracks", "route_tracks", "mph", "mph_min", *SECTION_PROPS)
 DETAIL_TOLERANCE_M = 1.0    # simplification of the detail blocks
 OVERVIEW_TOLERANCE_M = 25.0 # and of the overview (a pixel is ~90 m at zoom 10)
@@ -200,12 +203,35 @@ def write_geojson(path, features, metadata=None):
 
 
 # ----------------------------------------------------------------- OSM reading
-def read_railways(pbf_path, log):
+def read_railways(pbf_path, log, cache=False):
     """[(properties, [[lon, lat], ...]), ...] for every railway way in the extract.
 
-    Two passes, so only the railway nodes' locations are held in memory: the ways first,
-    noting the nodes they use, then those nodes.
+    With cache, the ways read (their ids, tags and coordinates, before they're turned into
+    properties) are kept beside the extract, and used again while it's the same file: reading
+    them takes most of a minute, the rest a second or two.
     """
+    cache_path = pbf_path.with_name(pbf_path.name + ".railways.pickle")
+    stat = pbf_path.stat()
+    key = (stat.st_size, stat.st_mtime_ns, RAILWAY_TAG_VALUES)
+    ways = None
+    if cache and cache_path.exists():
+        with cache_path.open("rb") as f:
+            cached_key, cached_ways = pickle.load(f)
+        if cached_key == key:
+            ways = cached_ways
+            log(f"  {len(ways):,} railway ways, as read before ({cache_path.name})")
+    if ways is None:
+        ways = _read_ways(pbf_path, log)
+        if cache:
+            with cache_path.open("wb") as f:
+                pickle.dump((key, ways), f, protocol=pickle.HIGHEST_PROTOCOL)
+    return [(railway_properties(osm_id, tags), coords) for osm_id, tags, coords in ways]
+
+
+def _read_ways(pbf_path, log):
+    """[(id, tags, [[lon, lat], ...]), ...] for every railway way with two or more located
+    nodes. Two passes, so only the railway nodes' locations are held in memory: the ways
+    first, noting the nodes they use, then those nodes."""
     import osmium  # only needed for building, so imported here
 
     ways = []
@@ -222,12 +248,12 @@ def read_railways(pbf_path, log):
         if node.location.valid():
             locations[node.id] = (node.location.lon, node.location.lat)
 
-    railways = []
+    located = []
     for osm_id, tags, refs in ways:
         coords = [locations[r] for r in refs if r in locations]
         if len(coords) >= 2:
-            railways.append((railway_properties(osm_id, tags), coords))
-    return railways
+            located.append((osm_id, tags, coords))
+    return located
 
 
 def osm_timestamp(pbf_path):
@@ -247,6 +273,18 @@ def line_length_m(coords):
     return total
 
 
+def _simplified(job):
+    """(detail, coarse) for one line: its shape in the blocks, and in the overview, or None if
+    it isn't in the overview. job: (coords, "sec" for a section, "struct" for a bridge or
+    tunnel of a running line (in the overview if at least OVERVIEW_STRUCT_MIN_M long), or
+    None). A worker process's job (see parallel_map)."""
+    coords, overview = job
+    detail = rounded(simplify(coords, DETAIL_TOLERANCE_M))
+    if len(detail) < 2 or not overview or (overview == "struct" and line_length_m(detail) < OVERVIEW_STRUCT_MIN_M):
+        return detail, None
+    return detail, rounded(simplify(detail, OVERVIEW_TOLERANCE_M), OVERVIEW_COORD_DECIMALS)
+
+
 def write_railways(railways, sections, output_dir, source):
     """Write the overview, the blocks and index.json.
 
@@ -261,19 +299,21 @@ def write_railways(railways, sections, output_dir, source):
     blocks = defaultdict(list)
     lines = [(props, coords, props["id"]) for props, coords in railways]
     lines += [(props, coords, -n) for n, (props, coords) in enumerate(sections, 1)]
-    for props, coords, fid in lines:
-        detail = rounded(simplify(coords, DETAIL_TOLERANCE_M))
+    # Sections and running lines' bridges and tunnels may go in the overview too.
+    jobs = [(coords, "sec" if props.get("sec") else "struct" if props.get("struct") and "service" not in props else None)
+            for props, coords, _ in lines]
+    shapes = parallel_map(_simplified, jobs, PARALLEL_MIN_LINES)
+    for (props, _, fid), (detail, coarse) in zip(lines, shapes):
         if len(detail) < 2:
             continue
         for key in blocks_touched(detail):
             blocks[key].append(feature(props, detail, fid=fid))
+        if coarse is None:
+            continue
         if props.get("sec"):
             shared = tuple((k, props[k]) for k in OVERVIEW_PROPS if k in props)
-        elif props.get("struct") and "service" not in props and line_length_m(detail) >= OVERVIEW_STRUCT_MIN_M:
-            shared = (("st", 1), ("struct", props["struct"]))
         else:
-            continue
-        coarse = rounded(simplify(detail, OVERVIEW_TOLERANCE_M), OVERVIEW_COORD_DECIMALS)
+            shared = (("st", 1), ("struct", props["struct"]))
         if len(coarse) >= 2:
             cell = (math.floor(coarse[0][0] / OVERVIEW_CELL_DEG), math.floor(coarse[0][1] / OVERVIEW_CELL_DEG))
             overview[cell, shared].append(coarse)
@@ -324,7 +364,7 @@ class Command(BaseCommand):
 
             timestamp = osm_timestamp(pbf)
             self.stdout.write(f"Reading railways from the OpenStreetMap extract{f' of {timestamp}' if timestamp else ''}")
-            railways = read_railways(pbf, self.stdout.write)
+            railways = read_railways(pbf, self.stdout.write, cache=bool(cache_dir))
 
         source = "© OpenStreetMap contributors (ODbL), Geofabrik Great Britain extract"
         if timestamp:
