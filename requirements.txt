@@ -2,6 +2,7 @@ asgiref==3.11.1
 Django==6.0.3
 django-templates-macros==0.3
 mysqlclient==2.2.8
+osmium==4.4.0
 Pillow==12.3.0
 sqlparse==0.5.5
 tzdata==2025.3

@@ -79,13 +79,18 @@
     ]);
 
     // The colour layers (tile pane, z-index 200) cover only the land: the base map's areas sit
-    // in a pane below them, and its roads, rail, borders, rivers and names in one above. The
-    // top pane ignores the mouse so hover still reaches the colour layers.
+    // in a pane below them, and its roads, rail, borders and rivers in one above. Its names
+    // go in a pane of their own on top of everything, the railways (z-index 260) included, so
+    // they're never hidden under a line. The upper panes ignore the mouse so hover still
+    // reaches the colour layers.
     map.createPane("basemap");
     map.getPane("basemap").style.zIndex = 150;
     map.createPane("basemapTop");
     map.getPane("basemapTop").style.zIndex = 250;
     map.getPane("basemapTop").style.pointerEvents = "none";
+    map.createPane("basemapNames");
+    map.getPane("basemapNames").style.zIndex = 270;
+    map.getPane("basemapNames").style.pointerEvents = "none";
 
     // Esri layer ids are grouped by their first part, e.g. "Road/label/Local".
     const layerGroup = layer => layer.id.split("/")[0];
@@ -120,11 +125,13 @@
         };
     }
 
-    // The street map split in two: areas (land, water, parks, buildings), and the lines and
-    // names drawn over them.
+    // The street map split in three: areas (land, water, parks, buildings), the lines drawn
+    // over them, and the names over those.
     const isArea = layer => layer.type === "background" || layer.type === "fill";
+    const isName = layer => layer.type === "symbol";
     const areasStyle = style => ({ ...style, layers: style.layers.filter(isArea) });
-    const linesAndNamesStyle = style => ({ ...style, layers: style.layers.filter(layer => !isArea(layer)) });
+    const linesStyle = style => ({ ...style, layers: style.layers.filter(layer => !isArea(layer) && !isName(layer)) });
+    const namesStyle = style => ({ ...style, layers: style.layers.filter(isName) });
 
     // Clips a MapLibre layer's canvas to GB_ZONE. The clip is worked out from MapLibre's own
     // camera each time it draws, and lives on the canvas, so it stays lined up when Leaflet
@@ -153,7 +160,8 @@
             try {
                 add(groundStyle(style), "basemap", { customAttribution: ESRI_ATTRIBUTION });
                 clipToGbZone(add(areasStyle(style), "basemap"));
-                clipToGbZone(add(linesAndNamesStyle(style), "basemapTop"));
+                clipToGbZone(add(linesStyle(style), "basemapTop"));
+                clipToGbZone(add(namesStyle(style), "basemapNames"));
             } catch (err) {
                 added.forEach(layer => map.removeLayer(layer));
                 throw err;
@@ -261,14 +269,57 @@
             control.div.style.display = "none";
             return control.div;
         };
+        let shown = null; // skip rewriting the same html, e.g. on every mousemove over one line
         control.show = html => {
-            control.div.innerHTML = html;
+            if (html !== shown) control.div.innerHTML = shown = html;
             control.div.style.display = "";
         };
         control.hide = () => {
             control.div.style.display = "none";
         };
         return control.addTo(map);
+    }
+
+    // A legend row: a colour swatch and its label.
+    const swatchRow = (colour, label) => `<div><span class="swatch" style="background:${colour}"></span>${label}</div>`;
+
+    // Remembered choices, where the browser allows storage.
+    function loadSetting(key) {
+        try { return localStorage.getItem(key); } catch (e) { return null; }
+    }
+    function saveSetting(key, value) {
+        try { localStorage.setItem(key, value); } catch (e) { /* storage unavailable */ }
+    }
+
+    // A panel of radio buttons, one per option ({value: label}), with ids map-{name}-{value}.
+    function radioPicker(title, name, options, onChange) {
+        const control = L.control({ position: "topright" });
+        control.onAdd = () => {
+            const div = L.DomUtil.create("div", "map-panel map-picker");
+            div.innerHTML = `<div class="legend-title">${title}</div>` + Object.entries(options).map(([value, label]) => `
+                <div class="form-check">
+                    <input class="form-check-input" type="radio" name="map-${name}" id="map-${name}-${value}" value="${value}">
+                    <label class="form-check-label" for="map-${name}-${value}">${label}</label>
+                </div>`).join("");
+            L.DomEvent.disableClickPropagation(div);
+            L.DomEvent.disableScrollPropagation(div);
+            div.addEventListener("change", e => onChange(e.target.value));
+            return div;
+        };
+        return control.addTo(map);
+    }
+
+    // cache.get(key), or else load() stored in the cache; a failed load is dropped from it, so
+    // the next call retries.
+    function cachedLoad(cache, key, load) {
+        const cached = cache.get(key);
+        if (cached) return cached;
+        const promise = load().catch(err => {
+            cache.delete(key);
+            throw err;
+        });
+        cache.set(key, promise);
+        return promise;
     }
 
     // Bottom-corner controls stack upwards in the order they're added, so the hover info,
@@ -536,12 +587,14 @@
     let oaManifest = null; // set once loaded, for hover and the legend
 
     function loadOaBlock(level, key) {
-        const cached = level.cache.get(key);
-        if (cached) return cached;
+        return cachedLoad(level.cache, key, () => decodeOaBlock(level, key));
+    }
+
+    function decodeOaBlock(level, key) {
         const metaPromise = level.kind === "areas"
             ? fetchJson(new URL(`${key}.json`, level.base), `Output area block ${key}`)
             : Promise.resolve(null);
-        const promise = Promise.all([metaPromise, loadImage(new URL(`${key}.png`, level.base).href)]).then(([meta, img]) => {
+        return Promise.all([metaPromise, loadImage(new URL(`${key}.png`, level.base).href)]).then(([meta, img]) => {
             const d = imagePixels(img);
             const values = new Uint16Array(img.width * img.height);
             for (let i = 0, p = 0; p < values.length; i += 4, p++) values[p] = (d[i] << 8) | d[i + 1];
@@ -554,12 +607,7 @@
             const block = { key, size: img.width, values, classes, meta };
             if (level.cache.has(key)) level.loaded.set(key, block);
             return block;
-        }).catch(err => {
-            level.cache.delete(key);
-            throw err;
         });
-        level.cache.set(key, promise);
-        return promise;
     }
 
     // Pixel value of a block at an easting/northing inside it (0 = none).
@@ -691,7 +739,7 @@
             const label = lo === null ? `under ${fmt.format(hi)}`
                 : hi === undefined ? `${fmt.format(lo)}+`
                 : `${fmt.format(lo)}–${fmt.format(hi)}`;
-            return `<div><span class="swatch" style="background:${colour}"></span>${label}</div>`;
+            return swatchRow(colour, label);
         }).reverse().join("");
         let subtitle = "Census output areas";
         let note = "";
@@ -705,6 +753,334 @@
         return `<div class="legend-title">People per km²</div>` +
             `<div class="legend-subtitle">${subtitle}</div>${rows}${note}`;
     }
+
+    // ---------------------------------------------------------------- railways
+    // Railway lines from OpenStreetMap, built by build_railways: an overview of the route
+    // sections for small scales, and full-detail blocks (sections, tracks, sidings and yards)
+    // from detail_min_zoom, of which only those on screen are downloaded. They're drawn by
+    // their own MapLibre map, above the colour layers and the base map's roads and under its
+    // names, coloured by electrification, line speed or number of tracks. Like the base map,
+    // the pane ignores the mouse; hover asks MapLibre what's under the pointer instead.
+    map.createPane("railways");
+    map.getPane("railways").style.zIndex = 260;
+    map.getPane("railways").style.pointerEvents = "none";
+
+    const RAILWAYS_STORAGE_KEY = "railmaker.railways";
+    const RAILWAYS_ATTRIBUTION = 'Railways &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+    const RAILWAY_BLOCK_CACHE_LIMIT = 96;
+    // MapLibre zooms run one below Leaflet's here (512 px tiles against 256 px).
+    const glZoom = leafletZoom => leafletZoom - 1;
+
+    const RAILWAY_UNKNOWN = "#a0a0a0"; // any value not recorded
+    // typical: the usual voltage, shown in the legend; hover shows the line's own instead.
+    const ELECTRIFICATION = {
+        ac_overhead: { label: "Overhead line, AC", typical: "25 kV", colour: "#d62728" },
+        dc_overhead: { label: "Overhead line, DC", colour: "#ff7f0e" },
+        dc_third_rail: { label: "Third rail, DC", typical: "750 V", colour: "#2ca02c" },
+        dc_fourth_rail: { label: "Fourth rail, DC", typical: "630 V", colour: "#1f77b4" },
+        dual: { label: "Overhead and third rail", colour: "#9467bd" },
+        other: { label: "Electrified, other", colour: "#e377c2" },
+        mixed: { label: "Mixed (tracks differ)", colour: "#bcbd22" },
+        none: { label: "Not electrified", colour: "#404040" },
+        unknown: { label: "Not recorded", colour: RAILWAY_UNKNOWN },
+    };
+    const SPEED_BREAKS = [30, 50, 75, 100, 125]; // mph
+    // Plasma: dark and slow to bright and fast, unlike any colour the base map uses for roads.
+    const SPEED_COLOURS = ["#0d0887", "#6a00a8", "#b12a90", "#e16462", "#fca636", "#f0f921"];
+    // Running lines on the route (route_tracks). Categorical: the counts are few and the
+    // common ones, 1, 2 and 4, need to be told apart at a glance.
+    const ROUTE_TRACK_CLASSES = [
+        { min: 1, label: "1 (single track)", colour: "#ff7f0e" },
+        { min: 2, label: "2", colour: "#1f77b4" },
+        { min: 3, label: "3", colour: "#17becf" },
+        { min: 4, label: "4", colour: "#d62728" },
+        { min: 5, label: "5–6", colour: "#9467bd" },
+        { min: 7, label: "7 or more", colour: "#8c564b" },
+    ];
+    const USAGE_LABELS = {
+        main: "Main line", branch: "Branch line", industrial: "Industrial", military: "Military",
+        tourism: "Heritage", test: "Test track", freight: "Freight",
+    };
+    const SERVICE_LABELS = { siding: "Siding", yard: "Yard", spur: "Spur", crossover: "Crossover" };
+    const KIND_LABELS = { rail: "Railway", light_rail: "Light rail", subway: "Underground / metro", narrow_gauge: "Narrow gauge" };
+
+    const RAILWAY_COLOURINGS = {
+        electrification: {
+            label: "Electrification",
+            colour: ["match", ["get", "elec"],
+                ...Object.entries(ELECTRIFICATION).flatMap(([key, e]) => [key, e.colour]),
+                RAILWAY_UNKNOWN],
+            legend() {
+                const rows = Object.values(ELECTRIFICATION)
+                    .map(e => swatchRow(e.colour, e.typical ? `${e.label} (${e.typical})` : e.label)).join("");
+                return `<div class="legend-title">Railway electrification</div>${rows}`;
+            },
+        },
+        speed: {
+            label: "Line speed",
+            colour: ["case", ["has", "mph"],
+                ["step", ["get", "mph"], SPEED_COLOURS[0], ...SPEED_BREAKS.flatMap((b, i) => [b, SPEED_COLOURS[i + 1]])],
+                RAILWAY_UNKNOWN],
+            legend() {
+                const rows = SPEED_COLOURS.map((colour, i) => {
+                    const lo = SPEED_BREAKS[i - 1], hi = SPEED_BREAKS[i];
+                    return swatchRow(colour, lo === undefined ? `under ${hi} mph` : hi === undefined ? `${lo} mph and over` : `${lo}–${hi - 1} mph`);
+                }).reverse().join("");
+                return `<div class="legend-title">Railway line speed</div>${rows}${swatchRow(RAILWAY_UNKNOWN, "Not recorded")}`;
+            },
+        },
+        tracks: {
+            label: "Number of tracks",
+            colour: ["case", ["has", "route_tracks"],
+                ["step", ["get", "route_tracks"], ROUTE_TRACK_CLASSES[0].colour,
+                    ...ROUTE_TRACK_CLASSES.slice(1).flatMap(c => [c.min, c.colour])],
+                RAILWAY_UNKNOWN],
+            legend() {
+                const rows = ROUTE_TRACK_CLASSES.slice().reverse().map(c => swatchRow(c.colour, c.label)).join("");
+                return `<div class="legend-title">Tracks on the route</div>${rows}${swatchRow(RAILWAY_UNKNOWN, "Not recorded")}`;
+            },
+        },
+    };
+
+    // Line width: grows with zoom, and by half again for each extra track on a line tagged
+    // with more than one (in GB most tracks are mapped one per line, so they just sit side by
+    // side). Sidings and yards are thinner. extra is added in pixels, for the outline.
+    function railwayWidth(scale, extra = 0) {
+        const tracks = ["+", 1, ["*", 0.5, ["-", ["min", ["get", "tracks"], 6], 1]]];
+        // Zoomed in, each line is usually one track, a few metres from the next, so the width
+        // levels off rather than growing into its neighbours.
+        const stops = [[5, 0.8], [9, 1.5], [12, 2], [16, 2.5]];
+        return ["interpolate", ["exponential", 1.5], ["zoom"],
+            ...stops.flatMap(([z, w]) => [glZoom(z), ["+", ["*", w, scale, tracks], extra]])];
+    }
+
+    // What's drawn at each zoom: route sections (one line per route, as wide as its track
+    // count) up to tracks_min_zoom, then the tracks themselves; sidings and yards from the
+    // detail zoom. Each gets a dark outline so it stands out from the roads and colour layers.
+    // [id, source, filter, from zoom, to zoom, width scale]
+    function railwayLayerGroups(manifest) {
+        const detail = manifest.detail_min_zoom;
+        const tracks = manifest.tracks_min_zoom;
+        const isSection = ["==", ["get", "sec"], 1];
+        const isService = ["has", "service"];
+        return [
+            ["overview-sections", "overview", null, undefined, detail, 1],
+            ["detail-sections", "detail", isSection, detail, tracks, 1],
+            ["detail-service", "detail", isService, detail, undefined, 0.6],
+            ["detail-tracks", "detail", ["all", ["!", isSection], ["!", isService]], tracks, undefined, 1],
+        ];
+    }
+
+    // Outlines first, under every line, so an outline never covers the line next to it.
+    function railwayLayers(manifest, colour) {
+        const groups = railwayLayerGroups(manifest);
+        const layer = ([id, source, filter, minzoom, maxzoom], suffix, paint) => {
+            const l = { id: `${id}-${suffix}`, type: "line", source, paint, layout: { "line-cap": "round", "line-join": "round" } };
+            if (filter) l.filter = filter;
+            if (minzoom !== undefined) l.minzoom = glZoom(minzoom);
+            if (maxzoom !== undefined) l.maxzoom = glZoom(maxzoom);
+            return l;
+        };
+        return [
+            ...groups.map(g => layer(g, "casing", {
+                "line-color": "#1a1a1a", "line-opacity": 0.75, "line-width": railwayWidth(g[5], 1),
+            })),
+            ...groups.map(g => layer(g, "line", { "line-color": colour, "line-width": railwayWidth(g[5]) })),
+        ];
+    }
+
+    const railways = (() => {
+        const indexUrl = new URL(mapEl.dataset.railwaysUrl, location.href);
+        const legendPanel = panel("bottomleft", "map-legend");
+        // Hover info for the line under the mouse, stacked on the railway legend (bottom-left
+        // controls stack upwards in the order they're added).
+        const lineInfo = panel("bottomleft", "map-info");
+        map.on("mouseout", lineInfo.hide);
+        let colouring = "off";
+        let layer = null;     // the MapLibre layer, made when first shown
+        let styleReady = null; // resolves once its layers and sources exist
+        let index = null;
+        let layerIds = [];    // every layer, and the coloured lines (not outlines) among them
+        let lineIds = [];
+        let generation = 0;   // which view the latest block request was for
+        let shownKeys = "";   // the blocks in the detail source now
+        const blockCache = new LruCache(RAILWAY_BLOCK_CACHE_LIMIT);
+
+        const loadIndex = once(() => fetchJson(indexUrl, "Railway data"));
+        const glMap = () => layer && layer.getMaplibreMap();
+        const loadBlock = key => cachedLoad(blockCache, key,
+            () => fetchJson(new URL(`blocks/${key}.geojson`, indexUrl), `Railway block ${key}`));
+
+        // Loads the blocks on screen (when zoomed in far enough) into the detail source.
+        function updateDetail() {
+            const gl = glMap();
+            if (!gl || !index || colouring === "off" || !gl.getSource("detail")) return;
+            const thisGeneration = ++generation;
+            if (map.getZoom() < index.detail_min_zoom) return;
+            const size = index.block_deg;
+            const b = map.getBounds();
+            const keys = [];
+            for (let bx = Math.floor(b.getWest() / size); bx <= Math.floor(b.getEast() / size); bx++) {
+                for (let by = Math.floor(b.getSouth() / size); by <= Math.floor(b.getNorth() / size); by++) {
+                    if (index.available.has(`${bx}_${by}`)) keys.push(`${bx}_${by}`);
+                }
+            }
+            const joined = keys.join(",");
+            if (joined === shownKeys) return; // the same blocks as already shown
+            Promise.all(keys.map(loadBlock)).then(blocks => {
+                if (thisGeneration !== generation) return; // the view has moved on
+                // A line crossing block edges is in each block; every feature has its own id.
+                const byId = new Map();
+                blocks.forEach(block => block.features.forEach(f => byId.set(f.id, f)));
+                gl.getSource("detail").setData({ type: "FeatureCollection", features: [...byId.values()] });
+                shownKeys = joined;
+            }).catch(err => console.error(err));
+        }
+
+        function create(manifest) {
+            index = { ...manifest, available: new Set(manifest.blocks) };
+            const layers = railwayLayers(manifest, RAILWAY_COLOURINGS[colouring].colour);
+            layerIds = layers.map(l => l.id);
+            lineIds = layerIds.filter(id => id.endsWith("-line"));
+            layer = L.maplibreGL({ pane: "railways", style: {
+                version: 8,
+                sources: {
+                    overview: { type: "geojson", data: new URL("overview.geojson", indexUrl).href },
+                    detail: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+                },
+                layers,
+            } }).addTo(map);
+            const gl = glMap();
+            styleReady = new Promise(resolve => {
+                if (gl.getLayer(layerIds[0])) resolve();
+                else gl.once("style.load", resolve);
+            });
+            styleReady.then(updateDetail);
+        }
+
+        function apply() {
+            const gl = glMap();
+            if (!gl) return;
+            const on = colouring !== "off";
+            styleReady.then(() => {
+                for (const id of layerIds) gl.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+                if (!on) return;
+                for (const id of lineIds) gl.setPaintProperty(id, "line-color", RAILWAY_COLOURINGS[colouring].colour);
+                updateDetail();
+            });
+        }
+
+        function renderRailwayLegend() {
+            if (colouring === "off") return legendPanel.hide();
+            let html = RAILWAY_COLOURINGS[colouring].legend();
+            if (index) {
+                const zoom = map.getZoom();
+                if (zoom < index.detail_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for sidings and yards</div>`;
+                else if (zoom < index.tracks_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for each track</div>`;
+            }
+            legendPanel.show(html);
+        }
+
+        function set(name) {
+            if (name !== "off" && !Object.hasOwn(RAILWAY_COLOURINGS, name)) name = "electrification";
+            const wasOn = colouring !== "off";
+            const on = name !== "off";
+            colouring = name;
+            saveSetting(RAILWAYS_STORAGE_KEY, name);
+            document.getElementById(`map-railways-${name}`).checked = true;
+
+            if (on !== wasOn) {
+                if (on) map.attributionControl.addAttribution(RAILWAYS_ATTRIBUTION);
+                else map.attributionControl.removeAttribution(RAILWAYS_ATTRIBUTION);
+            }
+            if (!on) lineInfo.hide();
+            if (on && !layer) {
+                loadIndex()
+                    .then(manifest => {
+                        if (!layer) create(manifest);
+                        apply();
+                        renderRailwayLegend();
+                    })
+                    .catch(err => {
+                        console.error(err);
+                        if (colouring !== "off") lineInfo.show("Couldn't load the railway data.");
+                    });
+            } else {
+                apply();
+            }
+            renderRailwayLegend();
+        }
+
+        // "25000;750" -> "25 kV / 750 V"
+        function formatVolts(volts) {
+            return String(volts).split(";").map(v => {
+                const n = Number(v);
+                if (!Number.isFinite(n)) return escapeHtml(v);
+                return n >= 1000 ? `${fmt.format(n / 1000)} kV` : `${fmt.format(n)} V`;
+            }).join(" / ");
+        }
+
+        function describe(p) {
+            // A route section's tracks can have different speeds: fast and slow lines.
+            const speed = !p.mph ? "speed not recorded"
+                : p.mph_min ? `${fmt.format(p.mph_min)}–${fmt.format(p.mph)} mph` : `${fmt.format(p.mph)} mph`;
+            // The voltage tagged on this line, or else the usual one. (A mixed section's
+            // voltage would be just one of its tracks'.)
+            const e = ELECTRIFICATION[p.elec] || ELECTRIFICATION.unknown;
+            const volts = p.volts && p.elec !== "mixed" ? formatVolts(p.volts) : e.typical;
+            const elec = volts ? `${e.label} (${volts})` : e.label;
+            const what = [
+                SERVICE_LABELS[p.service] || (p.service ? escapeHtml(p.service) : null),
+                USAGE_LABELS[p.usage] || (p.usage ? escapeHtml(p.usage) : null),
+                KIND_LABELS[p.kind],
+            ].filter(Boolean).join(" &middot; ");
+            // In GB each track is usually its own line, carrying the route's count: say which
+            // track it is and how many the route has, rather than "1 track".
+            const track = p.track ? `${escapeHtml(p.track)}, ` : "";
+            const tracks = p.route_tracks
+                ? (p.route_tracks === 1 ? `${track}single-track route` : `${track}${fmt.format(p.route_tracks)}-track route`)
+                : `${track}${fmt.format(p.tracks)} track${p.tracks === 1 ? "" : "s"}`;
+            const ids = [
+                p.sec ? "Route section" : null,
+                p.elr ? `ELR ${escapeHtml(p.elr)}` : null,
+                p.id ? `OSM way ${escapeHtml(p.id)}` : null,
+            ];
+            return `<strong>${p.name ? escapeHtml(p.name) : "Unnamed line"}</strong><br>` +
+                `${tracks} &middot; ${speed}<br>` +
+                `${elec}<br>` +
+                `<span class="text-muted">${[what, ...ids].filter(Boolean).join(" &middot; ")}</span>`;
+        }
+
+        // Shows the line under the mouse, if any. Returns whether there was one.
+        function hover(e) {
+            const found = findLine(e);
+            if (found) lineInfo.show(describe(found));
+            else lineInfo.hide();
+            return Boolean(found);
+        }
+
+        // Properties of the line under the mouse, or null.
+        function findLine(e) {
+            const gl = glMap();
+            if (!gl || colouring === "off") return null;
+            const p = gl.project([e.latlng.lng, e.latlng.lat]);
+            const r = 5; // px either side, so thin lines are easy to hit
+            if (!lineIds.length || !gl.getLayer(lineIds[0])) return null; // style still loading
+            const features = gl.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: lineIds });
+            return features.length ? features[0].properties : null;
+        }
+
+        function addControl() {
+            const options = { off: "Off" };
+            for (const [name, c] of Object.entries(RAILWAY_COLOURINGS)) options[name] = c.label;
+            radioPicker("Railways", "railways", options, set);
+            set(loadSetting(RAILWAYS_STORAGE_KEY) || "electrification");
+        }
+
+        map.on("moveend", updateDetail);
+        map.on("zoomend", renderRailwayLegend);
+        return { addControl, hover };
+    })();
 
     // ------------------------------------------------------------------- modes
     // Each colouring: its label in the picker, how to show and hide it, its hover readout and
@@ -752,38 +1128,33 @@
         else legend.hide();
     }
 
-    const picker = L.control({ position: "topright" });
-    picker.onAdd = function () {
-        const div = L.DomUtil.create("div", "map-panel map-picker");
-        div.innerHTML = `<div class="legend-title">Colour map by</div>` + Object.entries(MODES).map(([name, mode]) => `
-            <div class="form-check">
-                <input class="form-check-input" type="radio" name="map-colouring" id="map-colouring-${name}" value="${name}">
-                <label class="form-check-label" for="map-colouring-${name}">${mode.label}</label>
-            </div>`).join("");
-        L.DomEvent.disableClickPropagation(div);
-        L.DomEvent.disableScrollPropagation(div);
-        div.addEventListener("change", e => setMode(e.target.value));
-        return div;
-    };
-    picker.addTo(map);
+    radioPicker("Colour map by", "colouring",
+        Object.fromEntries(Object.entries(MODES).map(([name, mode]) => [name, mode.label])), name => setMode(name));
+    railways.addControl();
 
     function setMode(name) {
         if (!Object.hasOwn(MODES, name)) name = "none";
         const previous = MODES[currentMode];
         previous.hide();
-        if (previous.onMouseMove) map.off("mousemove", previous.onMouseMove);
 
         currentMode = name;
         const mode = MODES[name];
-        try { localStorage.setItem(STORAGE_KEY, name); } catch (e) { /* storage unavailable */ }
+        saveSetting(STORAGE_KEY, name);
         history.replaceState(null, "", name === "none" ? location.pathname + location.search : `#${name}`);
         document.getElementById(`map-colouring-${name}`).checked = true;
 
         info.hide();
         mode.show();
-        if (mode.onMouseMove) map.on("mousemove", mode.onMouseMove);
         renderLegend();
     }
+
+    // A railway under the mouse wins; otherwise the colouring's own readout, if it has one.
+    map.on("mousemove", e => {
+        if (railways.hover(e)) return info.hide();
+        const mode = MODES[currentMode];
+        if (mode.onMouseMove) mode.onMouseMove(e);
+        else info.hide();
+    });
 
     map.on("zoomend", renderLegend);
 
@@ -794,9 +1165,5 @@
     });
 
     // A link like /#density or /#elevation wins over the remembered choice.
-    let saved = location.hash.slice(1);
-    if (!saved) {
-        try { saved = localStorage.getItem(STORAGE_KEY) || "none"; } catch (e) { /* storage unavailable */ }
-    }
-    setMode(saved);
+    setMode(location.hash.slice(1) || loadSetting(STORAGE_KEY) || "none");
 })();

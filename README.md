@@ -38,15 +38,16 @@ cd src
 py manage.py build_map_data
 ```
 
-This downloads the latest published data (about 130 MB) and writes the files to `src/public/static/public/data/`. It takes a few minutes. Run it after cloning, on deploy before `collectstatic`, and again whenever you want newer data.
+This downloads the latest published data (about 2.3 GB, most of it the OpenStreetMap extract for the railways) and writes the files to `src/public/static/public/data/`. It takes a while, mostly for that download. Run it after cloning, on deploy before `collectstatic`, and again whenever you want newer data.
 
 | Data | Source |
 |---|---|
 | Great Britain outline | Newest ONS Countries boundaries (Open Geography Portal) |
 | Census output areas, England & Wales | Newest ONS output area boundaries, with Census tables TS001 and TS006 from Nomis |
 | Census output areas, Scotland | Newest output area boundaries and populations from National Records of Scotland |
+| Railways | Newest Great Britain OpenStreetMap extract from Geofabrik (© OpenStreetMap contributors, ODbL): every track with its line speed and electrification, also grouped into one line per route with its number of tracks |
 
-Each source is looked up fresh on every run, so a new release is picked up without code changes. Both parts can also be built separately with `build_gb_outline` and `build_output_areas`. When working on the build itself, pass `--cache-dir <folder>` to reuse downloads between runs.
+Each source is looked up fresh on every run, so a new release is picked up without code changes. Each part can also be built separately with `build_gb_outline`, `build_output_areas` and `build_railways`. When working on the build itself, pass `--cache-dir <folder>` to reuse downloads between runs.
 
 The map's data tests are skipped until the data has been built.
 
