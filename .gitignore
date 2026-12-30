@@ -7,3 +7,6 @@ __pycache__
 *.pyc
 db.sqlite3
 src/staticfiles
+
+# Generated map data: build with `py manage.py build_map_data`
+src/public/static/public/data/

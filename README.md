@@ -27,6 +27,29 @@ py manage.py createsuperuser
 py manage.py runserver
 ```
 
+The home page map needs its data built once after cloning (see below).
+
+## Map data
+
+The map's data files are generated, not kept in git. Build them with:
+
+```
+cd src
+py manage.py build_map_data
+```
+
+This downloads the latest published data (about 130 MB) and writes the files to `src/public/static/public/data/`. It takes a few minutes. Run it after cloning, on deploy before `collectstatic`, and again whenever you want newer data.
+
+| Data | Source |
+|---|---|
+| Great Britain outline | Newest ONS Countries boundaries (Open Geography Portal) |
+| Census output areas, England & Wales | Newest ONS output area boundaries, with Census tables TS001 and TS006 from Nomis |
+| Census output areas, Scotland | Newest output area boundaries and populations from National Records of Scotland |
+
+Each source is looked up fresh on every run, so a new release is picked up without code changes. Both parts can also be built separately with `build_gb_outline` and `build_output_areas`. When working on the build itself, pass `--cache-dir <folder>` to reuse downloads between runs.
+
+The map's data tests are skipped until the data has been built.
+
 Commands run through `manage.py` use debug mode unless `DEBUG` is set in the environment. The production server (`wsgi.py`) does not, and needs `SECRET_KEY` set.
 
 ## Environment variables
