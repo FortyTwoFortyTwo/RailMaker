@@ -31,6 +31,11 @@
         "City small scale", "City large scale", "Neighborhood",
     ]);
 
+    // Line groups to hide: the base map's own railways, which ours replace.
+    const DROP_LINES = new Set(["Railroad"]);
+    // Line groups hidden while the map is coloured, so the colours read clearly.
+    const ROAD_LINES = new Set(["Road", "Road tunnel", "Trail or path"]);
+
     // Outside Great Britain the base map shows only land, water and urban areas. A plain
     // "ground" map is drawn everywhere, and the street map over it, clipped on screen to this
     // zone. (Clipping per feature doesn't work: Esri merges every road of one kind in a tile
@@ -79,7 +84,7 @@
     ]);
 
     // The colour layers (tile pane, z-index 200) cover only the land: the base map's areas sit
-    // in a pane below them, and its roads, rail, borders and rivers in one above. Its names
+    // in a pane below them, and its roads, borders and rivers in one above. Its names
     // go in a pane of their own on top of everything, the railways (z-index 260) included, so
     // they're never hidden under a line. The upper panes ignore the mouse so hover still
     // reaches the colour layers.
@@ -108,7 +113,7 @@
             style.sprite = `${ESRI_VECTOR_URL}/resources/sprites/sprite`;
             style.glyphs = `${ESRI_VECTOR_URL}/resources/fonts/{fontstack}/{range}.pbf`;
             style.layers = style.layers.filter(layer => {
-                if (layer.type !== "symbol") return true;
+                if (layer.type !== "symbol") return !DROP_LINES.has(layerGroup(layer));
                 if (!KEEP_LABELS.has(layerGroup(layer))) return false;
                 layer.filter = layer.filter ? ["all", filterExpression(layer.filter), WITHIN_GB] : WITHIN_GB;
                 return true;
@@ -149,6 +154,21 @@
         update();
     }
 
+    // Shows or hides the street map's roads, once it has loaded (and from then on).
+    let roadsShown = true;
+    let roadLines = null; // the MapLibre map drawing the street map's lines
+    function applyRoadsShown() {
+        if (!roadLines) return;
+        const visibility = roadsShown ? "visible" : "none";
+        roadLines.getStyle().layers
+            .filter(layer => ROAD_LINES.has(layerGroup(layer)))
+            .forEach(layer => roadLines.setLayoutProperty(layer.id, "visibility", visibility));
+    }
+    function showRoads(shown) {
+        roadsShown = shown;
+        applyRoadsShown();
+    }
+
     streetMapStyle()
         .then(style => {
             const added = [];
@@ -160,7 +180,15 @@
             try {
                 add(groundStyle(style), "basemap", { customAttribution: ESRI_ATTRIBUTION });
                 clipToGbZone(add(areasStyle(style), "basemap"));
-                clipToGbZone(add(linesStyle(style), "basemapTop"));
+                const lines = add(linesStyle(style), "basemapTop");
+                clipToGbZone(lines);
+                const gl = lines.getMaplibreMap();
+                const ready = () => {
+                    roadLines = gl;
+                    applyRoadsShown();
+                };
+                if (gl.isStyleLoaded()) ready();
+                else gl.once("style.load", ready);
                 clipToGbZone(add(namesStyle(style), "basemapNames"));
             } catch (err) {
                 added.forEach(layer => map.removeLayer(layer));
@@ -169,7 +197,7 @@
         })
         .catch(err => {
             // No vector map (style unreachable, or no WebGL): fall back to the image tiles,
-            // with roads and labels everywhere.
+            // with roads, rail and labels everywhere.
             console.error(err);
             L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
                 attribution: ESRI_ATTRIBUTION,
@@ -1329,6 +1357,7 @@
         document.getElementById(`map-colouring-${name}`).checked = true;
 
         info.hide();
+        showRoads(name === "none");
         mode.show();
         renderLegend();
     }
