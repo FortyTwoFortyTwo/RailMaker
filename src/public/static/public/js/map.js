@@ -31,10 +31,10 @@
         "City small scale", "City large scale", "Neighborhood",
     ]);
 
-    // Outside Great Britain the base map shows only land, water and urban areas. It's drawn
-    // twice: a plain "ground" map everywhere, and the full street map on top, clipped on
-    // screen to this zone. (Clipping per feature doesn't work: Esri merges every road of one
-    // kind in a tile into a single shape, so a tile reaching past the zone would lose them all.)
+    // Outside Great Britain the base map shows only land, water and urban areas. A plain
+    // "ground" map is drawn everywhere, and the street map over it, clipped on screen to this
+    // zone. (Clipping per feature doesn't work: Esri merges every road of one kind in a tile
+    // into a single shape, so a tile reaching past the zone would lose them all.)
     // The zone runs through open sea, at least 5 km off the GB coast (St Kilda and Shetland
     // included) and 9 km off Ireland, Northern Ireland, the Isle of Man, the Channel Islands
     // and the Continent. Longitude, latitude. (Not the generated GB outline: that follows the
@@ -78,9 +78,14 @@
         "Coastline",
     ]);
 
-    // The base map gets a pane under the tile pane, so every data layer draws above it.
+    // The colour layers (tile pane, z-index 200) cover only the land: the base map's areas sit
+    // in a pane below them, and its roads, rail, borders, rivers and names in one above. The
+    // top pane ignores the mouse so hover still reaches the colour layers.
     map.createPane("basemap");
     map.getPane("basemap").style.zIndex = 150;
+    map.createPane("basemapTop");
+    map.getPane("basemapTop").style.zIndex = 250;
+    map.getPane("basemapTop").style.pointerEvents = "none";
 
     // Esri layer ids are grouped by their first part, e.g. "Road/label/Local".
     const layerGroup = layer => layer.id.split("/")[0];
@@ -115,6 +120,12 @@
         };
     }
 
+    // The street map split in two: areas (land, water, parks, buildings), and the lines and
+    // names drawn over them.
+    const isArea = layer => layer.type === "background" || layer.type === "fill";
+    const areasStyle = style => ({ ...style, layers: style.layers.filter(isArea) });
+    const linesAndNamesStyle = style => ({ ...style, layers: style.layers.filter(layer => !isArea(layer)) });
+
     // Clips a MapLibre layer's canvas to GB_ZONE. The clip is worked out from MapLibre's own
     // camera each time it draws, and lives on the canvas, so it stays lined up when Leaflet
     // moves or scales the canvas during zoom animations.
@@ -133,16 +144,18 @@
 
     streetMapStyle()
         .then(style => {
-            let ground;
+            const added = [];
+            const add = (layerStyle, pane, attributionControl = false) => {
+                const layer = L.maplibreGL({ style: layerStyle, pane, attributionControl }).addTo(map);
+                added.push(layer);
+                return layer;
+            };
             try {
-                ground = L.maplibreGL({
-                    style: groundStyle(style),
-                    pane: "basemap",
-                    attributionControl: { customAttribution: ESRI_ATTRIBUTION },
-                }).addTo(map);
-                clipToGbZone(L.maplibreGL({ style, pane: "basemap", attributionControl: false }).addTo(map));
+                add(groundStyle(style), "basemap", { customAttribution: ESRI_ATTRIBUTION });
+                clipToGbZone(add(areasStyle(style), "basemap"));
+                clipToGbZone(add(linesAndNamesStyle(style), "basemapTop"));
             } catch (err) {
-                if (ground) map.removeLayer(ground);
+                added.forEach(layer => map.removeLayer(layer));
                 throw err;
             }
         })
@@ -258,8 +271,10 @@
         return control.addTo(map);
     }
 
-    const info = panel("topleft", "map-info");
+    // Bottom-corner controls stack upwards in the order they're added, so the hover info,
+    // added second, sits right on top of the legend.
     const legend = panel("bottomright", "map-legend");
+    const info = panel("bottomright", "map-info");
     map.on("mouseout", info.hide);
 
     // ------------------------------------------------------ population density
