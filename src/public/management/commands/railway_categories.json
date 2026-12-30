@@ -1,0 +1,149 @@
+{
+    "elec": {
+        "label": "Electrification",
+        "title": "Railway electrification",
+        "sections": "cut",
+        "values": [
+            {"value": "dual", "label": "Overhead and third rail", "colour": "#9467bd", "when": [{"electrified": {"has": ["contact_line", "rail"]}}, {"electrified": {"has": ["contact_line", "4th_rail"]}}]},
+            {"value": "dc_fourth_rail", "label": "Fourth rail, DC", "colour": "#1f77b4", "typical": "630 V", "when": [{"electrified": {"has": "4th_rail"}}]},
+            {"value": "dc_third_rail", "label": "Third rail, DC", "colour": "#2ca02c", "typical": "750 V", "when": [{"electrified": {"has": "rail"}}]},
+            {"value": "dc_overhead", "label": "Overhead line, DC", "colour": "#ff7f0e", "when": [{"electrified": {"has": "contact_line"}, "frequency": "0"}, {"electrified": {"has": "contact_line"}, "frequency": false, "voltage": {"below": 6000}}]},
+            {"value": "ac_overhead", "label": "Overhead line, AC", "colour": "#d62728", "typical": "25 kV", "when": [{"electrified": {"has": "contact_line"}}]},
+            {"value": "other", "label": "Electrified, other", "colour": "#e377c2", "when": [{"electrified": true}]},
+            {"value": "mixed", "label": "Mixed (tracks differ)", "colour": "#bcbd22", "mixed": true},
+            {"value": "none", "label": "Not electrified", "colour": "#404040", "when": [{"electrified": "no"}]}
+        ]
+    },
+    "mph": {
+        "label": "Line speed",
+        "title": "Railway line speed",
+        "unit": "mph",
+        "stops": [[0, "#0d0887"], [25, "#6a00a8"], [50, "#b12a90"], [75, "#e16462"], [100, "#fca636"], [125, "#f0f921"]]
+    },
+    "route_tracks": {
+        "label": "Number of tracks",
+        "title": "Tracks on the route",
+        "steps": [
+            {"from": 1, "label": "1 (single track)", "colour": "#ffd92f"},
+            {"from": 2, "label": "2", "colour": "#a6d854"},
+            {"from": 3, "label": "3", "colour": "#1b9e77"},
+            {"from": 4, "label": "4", "colour": "#2c7fb8"},
+            {"from": 5, "label": "5–6", "colour": "#6a3d9a"},
+            {"from": 7, "label": "7 or more", "colour": "#3f007d"}
+        ]
+    },
+    "owner": {
+        "label": "Operator",
+        "title": "Infrastructure operator",
+        "sections": "most",
+        "hover": "infra",
+        "hover_tag": "operator",
+        "values": [
+            {"value": "network_rail", "label": "Network Rail", "colour": "#1f77b4", "when": [{"operator": {"contains": ["network rail"]}}]},
+            {"value": "hs1", "label": "HS1 (High Speed 1)", "colour": "#d62728", "when": [{"operator": {"contains": ["hs1", "high speed 1"]}}]},
+            {"value": "channel_tunnel", "label": "Channel Tunnel (Getlink)", "colour": "#8c564b", "when": [{"operator": {"contains": ["getlink", "eurotunnel"]}}]},
+            {"value": "tfw", "label": "Transport for Wales", "colour": "#2ca02c", "when": [{"operator": {"contains": ["transport for wales"]}}]},
+            {"value": "london_underground", "label": "London Underground", "colour": "#e377c2", "when": [{"operator": {"contains": ["london underground"]}}]},
+            {"value": "tfl", "label": "Other TfL (DLR, Overground, ...)", "colour": "#17becf", "when": [{"operator": {"contains": ["transport for london", "docklands", "london overground", "tfl"]}}]},
+            {"value": "metro", "label": "Metro and light rail", "colour": "#ff7f0e", "when": [{"operator": {"contains": ["metrolink", "nexus", "metro", "strathclyde", "spt", "supertram", "tram"]}}]},
+            {"value": "other", "label": "Other (mostly heritage railways)", "colour": "#9467bd", "when": [{"operator": "*"}]}
+        ]
+    },
+    "protection": {
+        "label": "Signalling",
+        "title": "Train protection",
+        "sections": "most",
+        "hover": "infra",
+        "values": [
+            {"value": "etcs", "label": "ETCS (in-cab signalling)", "colour": "#9467bd", "when": [{"railway:etcs": true}]},
+            {"value": "atp", "label": "GW ATP, with AWS and TPWS", "colour": "#17becf", "when": [{"railway:atp": true}]},
+            {"value": "aws_tpws", "label": "AWS and TPWS", "colour": "#1f77b4", "when": [{"railway:aws": true, "railway:tpws": true}]},
+            {"value": "aws", "label": "AWS only", "colour": "#2ca02c", "when": [{"railway:aws": true}]},
+            {"value": "tpws", "label": "TPWS only", "colour": "#bcbd22", "when": [{"railway:tpws": true}]},
+            {"value": "other", "label": "Other system", "colour": "#e377c2", "when": [{"railway:pzb": true}, {"railway:lzb": true}, {"railway:atb": true}, {"railway:kvb": true}, {"railway:tvm": true}]},
+            {"value": "none", "label": "None fitted", "colour": "#ff7f0e", "when": [{"railway:aws": "*"}, {"railway:tpws": "*"}, {"railway:etcs": "*"}]}
+        ]
+    },
+    "lgauge": {
+        "label": "Loading gauge",
+        "title": "Largest loading gauge",
+        "sections": "most",
+        "hover": "infra",
+        "hover_prefix": "gauge",
+        "values": [
+            {"value": "W12", "label": "W12", "colour": "#fde725", "when": [{"loading_gauge": {"has": "W12"}}]},
+            {"value": "W11", "label": "W11", "colour": "#b5de2b", "when": [{"loading_gauge": {"has": "W11"}}]},
+            {"value": "W10A", "label": "W10A", "colour": "#6ece58", "when": [{"loading_gauge": {"has": "W10A"}}]},
+            {"value": "W10", "label": "W10", "colour": "#35b779", "when": [{"loading_gauge": {"has": "W10"}}]},
+            {"value": "W9Plus", "label": "W9Plus", "colour": "#1f9e89", "when": [{"loading_gauge": {"has": "W9Plus"}}]},
+            {"value": "W9", "label": "W9", "colour": "#26828e", "when": [{"loading_gauge": {"has": "W9"}}]},
+            {"value": "W8", "label": "W8", "colour": "#31688e", "when": [{"loading_gauge": {"has": "W8"}}]},
+            {"value": "W7", "label": "W7", "colour": "#443983", "when": [{"loading_gauge": {"has": "W7"}}]},
+            {"value": "W6A", "label": "W6A", "colour": "#440154", "when": [{"loading_gauge": {"has": "W6A"}}]}
+        ]
+    },
+    "struct": {
+        "label": "Bridges and tunnels",
+        "title": "Bridges and tunnels",
+        "missing": ["Neither", "#c8c8c8"],
+        "hover": "infra",
+        "values": [
+            {"value": "viaduct", "label": "Viaduct", "colour": "#d62728", "when": [{"bridge": "viaduct"}]},
+            {"value": "movable", "label": "Movable bridge", "colour": "#9467bd", "when": [{"bridge": "movable"}]},
+            {"value": "bridge", "label": "Bridge", "colour": "#ff7f0e", "when": [{"bridge": true}]},
+            {"value": "covered", "label": "Covered way", "colour": "#17becf", "when": [{"bridge": false, "tunnel": ["building_passage", "covered"]}, {"bridge": false, "tunnel": false, "covered": true}]},
+            {"value": "tunnel", "label": "Tunnel", "colour": "#1f77b4", "when": [{"bridge": false, "tunnel": true}]}
+        ]
+    },
+    "dir": {
+        "label": "Running direction",
+        "title": "Running direction",
+        "sections": "first",
+        "hover": "infra",
+        "values": [
+            {"value": "both_regular", "label": "Both ways (incl. single lines)", "colour": "#d62728", "when": [{"railway:bidirectional": ["regular", "normal"]}, {"railway:preferred_direction": "both"}]},
+            {"value": "both_signalled", "label": "Both ways when needed (signalled)", "colour": "#ff7f0e", "when": [{"railway:bidirectional": "*"}]},
+            {"value": "one_way", "label": "One way", "colour": "#1f77b4", "when": [{"railway:preferred_direction": ["forward", "backward"]}]}
+        ]
+    },
+    "service": {
+        "label": "Service track",
+        "picker": false,
+        "hover": "about",
+        "values": [
+            {"value": "siding", "label": "Siding", "when": [{"service": "siding"}]},
+            {"value": "yard", "label": "Yard", "when": [{"service": "yard"}]},
+            {"value": "spur", "label": "Spur", "when": [{"service": "spur"}]},
+            {"value": "crossover", "label": "Crossover", "when": [{"service": "crossover"}]},
+            {"value": "other", "label": "Service track", "when": [{"service": true}]}
+        ]
+    },
+    "usage": {
+        "label": "Use",
+        "picker": false,
+        "sections": "most",
+        "hover": "about",
+        "values": [
+            {"value": "main", "label": "Main line", "when": [{"usage": "main"}]},
+            {"value": "branch", "label": "Branch line", "when": [{"usage": "branch"}]},
+            {"value": "industrial", "label": "Industrial", "when": [{"usage": "industrial"}]},
+            {"value": "military", "label": "Military", "when": [{"usage": "military"}]},
+            {"value": "tourism", "label": "Heritage", "when": [{"usage": ["tourism", "heritage"]}]},
+            {"value": "test", "label": "Test track", "when": [{"usage": "test"}]},
+            {"value": "freight", "label": "Freight", "when": [{"usage": "freight"}]},
+            {"value": "other", "label": "Other use", "when": [{"usage": true}]}
+        ]
+    },
+    "kind": {
+        "label": "Kind of railway",
+        "picker": false,
+        "sections": "most",
+        "hover": "about",
+        "values": [
+            {"value": "rail", "label": "Railway", "when": [{"railway": "rail"}]},
+            {"value": "light_rail", "label": "Light rail", "when": [{"railway": "light_rail"}]},
+            {"value": "subway", "label": "Underground / metro", "when": [{"railway": "subway"}]},
+            {"value": "narrow_gauge", "label": "Narrow gauge", "when": [{"railway": "narrow_gauge"}]}
+        ]
+    }
+}

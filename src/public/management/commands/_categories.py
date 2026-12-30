@@ -1,0 +1,188 @@
+"""The properties a railway way gets straight from its OSM tags, and how a route section gets
+them from its tracks:
+
+  the categories (electrification, operator, kind of railway and so on), from
+  railway_categories.json: what values each can have and which tags give a way each one;
+  the copied tags (name, ELR and so on), from railway_tags.json: kept as tagged.
+
+(Track counts and line speeds need parsing, so they're worked out in build_railways.)
+"""
+
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+NOT_RECORDED = "#a0a0a0"
+CATEGORIES_PATH = Path(__file__).with_name("railway_categories.json")
+TAGS_PATH = Path(__file__).with_name("railway_tags.json")
+
+
+def load_categories(path=CATEGORIES_PATH):
+    """Every category property a line can have, from railway_categories.json, in the map's
+    picker order: the one list of their values for the build, the map (which gets them in
+    index.json) and the tests. Its when rules are checked here, so a mistake stops the build
+    at once.
+
+    Fields of a category:
+      label, title  its name in the picker, and its legend's title
+      values        in legend order: {value, label, colour, and optionally typical (the
+                    usual voltage, shown in the legend), mixed: true (the value a route
+                    section gets where its tracks differ, for a cut category), and when (the
+                    OSM tags that give a way this value, see classify; kept out of
+                    index.json)}
+      stops, unit   instead of values, for a number blended between colours (mph):
+                    [[number, colour], ...], lowest first
+      steps         instead of values, for a number in bands (route_tracks): [{from, label,
+                    colour}, ...], lowest first
+      missing       [label, colour] for a line without one (default "Not recorded")
+      sections      how a route section gets it from its tracks: cut (sections are cut where
+                    it changes), most (what most of them have), or first (the first value, in
+                    legend order, any of them has); absent if sections don't have it
+      picker        false for one the map doesn't colour by, only names in hover
+      hover         the hover row it's named in: infra or about; with hover_prefix (put before
+                    its label) and hover_tag (a copied tag shown instead, where the way has it)
+    """
+    categories = json.loads(path.read_text(encoding="utf-8"))
+    for c in categories.values():
+        c.setdefault("missing", ["Not recorded", NOT_RECORDED])
+    _compile_rules(categories, path)
+    return categories
+
+
+def _first_number(value):
+    """The first number in an OSM value ("750;25000" -> 750.0), or None."""
+    try:
+        return float(value.split(";")[0])
+    except ValueError:
+        return None
+
+
+def _list_items(value):
+    """The items of an OSM list value ("W6A, W7*; W8"), lowercased, without footnote stars."""
+    return {item.strip().rstrip("*").lower() for item in re.split(r"[,;]", value)}
+
+
+def _compile_test(test, path):
+    """A when rule's test of one tag, as a function of the tag's value (None if the way hasn't
+    it): true (set, and not "no"), false (not set, or "no"), "*" (set at all), a string
+    (exactly that), a list (any of them), {"contains": [words]} (any word in it, any case),
+    {"has": item or [items]} (that item, or all those items, in its comma- or semicolon-
+    separated list, any case), or {"below": number} (its first number less than that)."""
+    if test is True:
+        return lambda value: value not in (None, "", "no")
+    if test is False:
+        return lambda value: value in (None, "", "no")
+    if test == "*":
+        return lambda value: value is not None
+    if isinstance(test, str):
+        return lambda value: value == test
+    if isinstance(test, list):
+        return lambda value: value in test
+    if isinstance(test, dict) and len(test) == 1:
+        (op, arg), = test.items()
+        if op == "contains":
+            words = tuple(word.lower() for word in arg)
+            return lambda value: value is not None and any(word in value.lower() for word in words)
+        if op == "has":
+            wanted = {item.lower() for item in (arg if isinstance(arg, list) else [arg])}
+            return lambda value: value is not None and wanted <= _list_items(value)
+        if op == "below":
+            def below(value):
+                number = None if value is None else _first_number(value)
+                return number is not None and number < arg
+            return below
+    raise ValueError(f"unknown tag test in {path.name}: {test!r}")
+
+
+def _compile_rules(categories, path):
+    """prop -> [(value, [[(tag, test function), ...] for each when rule]), ...]."""
+    return {
+        prop: [(v["value"], [[(tag, _compile_test(test, path)) for tag, test in rule.items()] for rule in v["when"]])
+               for v in c["values"] if "when" in v]
+        for prop, c in categories.items() if "values" in c
+    }
+
+
+def load_tags(path=TAGS_PATH):
+    """The OSM tags copied onto ways as they are, from railway_tags.json: property -> {tag,
+    and sections: most (route sections get the value most of their tracks have), or none}."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def category_values(prop):
+    """The keys a category property can have, in legend order."""
+    return tuple(v["value"] for v in CATEGORIES[prop]["values"])
+
+
+CATEGORIES = load_categories()
+TAGS = load_tags()
+_RULES = _compile_rules(CATEGORIES, CATEGORIES_PATH)
+# The categories classify gives a way from its tags (not the numbers).
+CLASSIFIED = tuple(_RULES)
+# The railway=* values read from the extract: those the kind category's rules name.
+RAILWAY_TAG_VALUES = tuple(test for v in CATEGORIES["kind"]["values"] for rule in v["when"]
+                           for tag, test in rule.items() if tag == "railway")
+# How route sections get each property from their tracks: (prop, most or first, legend order).
+_SECTION_RULES = tuple((prop, spec["sections"], category_values(prop) if spec["sections"] == "first" else None)
+                       for prop, spec in {**TAGS, **CATEGORIES}.items() if spec.get("sections") in ("most", "first"))
+# The categories a route is cut into sections on, and the value a section gets where its
+# tracks differ.
+CUT_CATEGORIES = tuple(prop for prop, c in CATEGORIES.items() if c.get("sections") == "cut")
+_MIXED = tuple(next(v["value"] for v in CATEGORIES[prop]["values"] if v.get("mixed")) for prop in CUT_CATEGORIES)
+# Everything a route section has from its tracks, which is also what the overview keeps.
+SECTION_PROPS = CUT_CATEGORIES + tuple(prop for prop, _, _ in _SECTION_RULES)
+
+
+def map_categories():
+    """The categories as index.json gives them to the map: without the when rules, which only
+    the build uses."""
+    def for_map(c):
+        if "values" not in c:
+            return c
+        return {**c, "values": [{k: v for k, v in val.items() if k != "when"} for val in c["values"]]}
+
+    return {prop: for_map(c) for prop, c in CATEGORIES.items()}
+
+
+def copied_tags(tags):
+    """The copied tags a way has, as properties."""
+    return {prop: tags[spec["tag"]] for prop, spec in TAGS.items() if tags.get(spec["tag"])}
+
+
+def classify(prop, tags):
+    """A category's value for a way, from its OSM tags (a dict): the first of its values with
+    a when rule whose tests all pass. Or None."""
+    for value, rules in _RULES[prop]:
+        for rule in rules:
+            if all(test(tags.get(tag)) for tag, test in rule):
+                return value
+    return None
+
+
+def mode(values):
+    """The most common of values, or None if there are none."""
+    return Counter(values).most_common(1)[0][0] if values else None
+
+
+def section_values(members):
+    """A route section's copied tags and categories, from its tracks' (the property dicts
+    members), as each one's sections says: most (the value most of its tracks have) or first
+    (the first, in legend order, any of them has). cut categories are left out: the section
+    is cut where they change, so they're part of its key (see cut_values)."""
+    out = {}
+    for prop, how, order in _SECTION_RULES:
+        found = [m[prop] for m in members if m.get(prop)]
+        if found:
+            out[prop] = mode(found) if how == "most" else next(v for v in order if v in found)
+    return out
+
+
+def cut_values(members):
+    """The cut categories' values for the tracks at one point of a route: the value they all
+    have, its mixed value where they differ, or None where none has one."""
+    out = []
+    for prop, mixed in zip(CUT_CATEGORIES, _MIXED):
+        found = {m.get(prop) for m in members} - {None}
+        out.append(None if not found else found.pop() if len(found) == 1 else mixed)
+    return tuple(out)

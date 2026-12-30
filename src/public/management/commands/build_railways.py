@@ -3,31 +3,30 @@
 Source: the newest Great Britain extract of OpenStreetMap from Geofabrik
 (great-britain-latest.osm.pbf, ~2.2 GB, updated daily). © OpenStreetMap contributors, ODbL.
 
-Kept: ways tagged railway=rail, light_rail, subway or narrow_gauge (so not disused,
-abandoned, construction or proposed lines, and not trams). In GB each track is usually mapped
-as its own way, so a way without a tracks tag counts as one track.
+Kept: ways whose railway tag is one the kind category names (in railway_categories.json:
+rail, light_rail, subway, narrow_gauge; so not disused, abandoned, construction or proposed
+lines, and not trams). In GB each track is usually mapped as its own way, so a way without
+a tracks tag counts as one track.
 
 Each line's OSM tags are turned into these properties (see railway_properties):
   id      OSM way id
-  kind    rail, light_rail, subway or narrow_gauge
-  name    line name, if tagged
-  usage   main, branch, industrial, tourism, ... (OSM usage=*), if tagged
-  service siding, yard, spur or crossover (OSM service=*); absent on running lines
   tracks  number of tracks this way stands for (default 1)
   route_tracks
           number of running lines on the route the way is part of: OSM passenger_lines,
           which GB mappers put on each track, or else a tracks tag of 2 or more. (A tracks=1
           is no help: it's also put on each track of a double-track line.) Where neither is
           tagged, a running line gets its route sections' measured count (group_tracks).
-  elr     Network Rail's Engineer's Line Reference (OSM ref), e.g. ECM1, if tagged
-  track   which track this is (OSM railway:track_ref), e.g. Up Fast, if tagged
-  mph     line speed in mph, or absent if not tagged
-  elec    electrification: one of ELECTRIFICATION
-  volts   voltage(s), as tagged, if any
+  mph     line speed in mph, or absent if not tagged (its colours: railway_categories.json)
+  the copied tags in railway_tags.json (name, elr, volts, track, operator), as tagged
+  the categories in railway_categories.json (elec, owner, protection, lgauge, struct, dir,
+          kind, usage, service), each one of its values, or absent where not known. A way
+          with a service is a siding, yard or the like; without, a running line.
 
 Route sections: the running lines' tracks are also grouped into one centreline per route,
-cut into sections by track count, line speed and electrification (see _track_groups). A
-section has the properties above, except id, service and track, and also:
+cut into sections by track count, line speed and each "cut" category (electrification; see
+_track_groups). A section has tracks, route_tracks and mph, the copied tags and categories
+whose "sections" says how it gets them from its tracks (see _categories.section_values),
+and also:
   sec     1, marking a section
   mph_min the lowest line speed of its tracks, where they differ (mph is the highest)
   ways    the OSM way ids of its tracks, to tie edits to the tracks they were made on
@@ -35,12 +34,13 @@ Its tracks and route_tracks are both the route's track count, so the map's width
 expressions work the same for sections and tracks; elec may be "mixed".
 
 Output, in public/static/public/data/railways/:
-  index.json      The manifest: block size, the zoom detail blocks are used from, the blocks
-                  that exist, and the source date.
-  overview.geojson  The route sections, simplified for small scales. To keep it small,
-                  sections with the same properties in the same OVERVIEW_CELL_DEG square are
-                  merged into one MultiLineString, keeping only the OVERVIEW_PROPS the map
-                  shows.
+  index.json      The manifest: block size, the zooms detail blocks and tracks are shown from,
+                  the blocks that exist, the source date, and the categories for the map.
+  overview.geojson  The route sections, simplified for small scales, and the bridges and
+                  tunnels of running lines at least OVERVIEW_STRUCT_MIN_M long (features with
+                  st: 1 and a struct). To keep it small, sections with the same properties
+                  in the same OVERVIEW_CELL_DEG square are merged into one MultiLineString,
+                  keeping only the OVERVIEW_PROPS the map shows.
   blocks/{bx}_{by}.geojson
                   The route sections and every track (sidings and yards too), at full detail,
                   split into BLOCK_DEG squares of longitude and latitude. Block (bx, by)
@@ -66,30 +66,18 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
+from ._categories import CLASSIFIED, RAILWAY_TAG_VALUES, SECTION_PROPS, classify, copied_tags, map_categories
 from ._sources import CACHE_DIR_HELP, DATA_DIR, download
 from ._track_groups import agreement, group_tracks, metres_per_degree, point_segment
 
 GB_EXTRACT_URL = "https://download.geofabrik.de/europe/great-britain-latest.osm.pbf"
 OUTPUT_DIR = DATA_DIR / "railways"
 
-RAILWAY_KINDS = ("rail", "light_rail", "subway", "narrow_gauge")
-# Electrification, as the map colours it.
-ELECTRIFICATION = (
-    "ac_overhead",     # overhead line, AC (25 kV 50 Hz on the main lines)
-    "dc_overhead",     # overhead line, DC (1500 V on the Tyne and Wear Metro)
-    "dc_third_rail",   # third rail, DC (750 V in the south east and Merseyside)
-    "dc_fourth_rail",  # fourth rail, DC (630 V on the London Underground)
-    "dual",            # overhead line and third rail both
-    "other",           # electrified, but the system isn't tagged or is unusual
-    "mixed",           # a route section whose tracks differ
-    "none",            # not electrified
-    "unknown",         # electrification not tagged
-)
-
 COORD_DECIMALS = 5          # ~1 m
 OVERVIEW_COORD_DECIMALS = 4 # ~10 m
 OVERVIEW_CELL_DEG = 1.0
-OVERVIEW_PROPS = ("sec", "kind", "name", "usage", "elr", "tracks", "route_tracks", "elec", "mph", "mph_min", "volts")
+OVERVIEW_STRUCT_MIN_M = 150  # shorter bridges and tunnels only appear from detail_min_zoom
+OVERVIEW_PROPS = ("sec", "tracks", "route_tracks", "mph", "mph_min", *SECTION_PROPS)
 DETAIL_TOLERANCE_M = 1.0    # simplification of the detail blocks
 OVERVIEW_TOLERANCE_M = 25.0 # and of the overview (a pixel is ~90 m at zoom 10)
 BLOCK_DEG = 0.25
@@ -134,60 +122,9 @@ def parse_route_tracks(passenger_lines, tracks):
     return _int_in(passenger_lines, 1, 30) or _int_in(tracks, 2, 30)
 
 
-def _numbers(value):
-    out = []
-    for part in (value or "").split(";"):
-        try:
-            out.append(float(part.strip()))
-        except ValueError:
-            out.append(None)
-    return out
-
-
-def classify_electrification(electrified, voltage=None, frequency=None):
-    """One of ELECTRIFICATION, from OSM's electrified, voltage and frequency tags."""
-    if not electrified:
-        return "unknown"
-    systems = [s.strip().lower() for s in electrified.split(";") if s.strip()]
-    if systems == ["no"]:
-        return "none"
-    volts, hertz = _numbers(voltage), _numbers(frequency)
-
-    def is_ac(i):
-        f = hertz[i] if i < len(hertz) else (hertz[0] if len(hertz) == 1 else None)
-        v = volts[i] if i < len(volts) else (volts[0] if len(volts) == 1 else None)
-        if f is not None:
-            return f > 0
-        # Nearly all GB overhead line is 25 kV AC, so that's assumed when nothing is tagged.
-        return v is None or v >= 6000
-
-    kinds = set()
-    for i, system in enumerate(systems):
-        if system == "contact_line":
-            kinds.add("ac_overhead" if is_ac(i) else "dc_overhead")
-        elif system == "rail":
-            kinds.add("dc_third_rail")
-        elif system == "4th_rail":
-            kinds.add("dc_fourth_rail")
-        elif system != "no":  # "yes", or a system we don't know
-            kinds.add("other")
-    if not kinds:
-        return "none"
-    if len(kinds) == 1:
-        return kinds.pop()
-    if any(k.endswith("overhead") for k in kinds) and kinds & {"dc_third_rail", "dc_fourth_rail"}:
-        return "dual"
-    return "other"
-
-
 def railway_properties(osm_id, tags):
     """The map's properties for one railway way, from its OSM tags (a dict)."""
-    props = {
-        "id": osm_id,
-        "kind": tags.get("railway"),
-        "tracks": parse_tracks(tags.get("tracks")),
-        "elec": classify_electrification(tags.get("electrified"), tags.get("voltage"), tags.get("frequency")),
-    }
+    props = {"id": osm_id, "tracks": parse_tracks(tags.get("tracks")), **copied_tags(tags)}
     speed = parse_speed_mph(tags.get("maxspeed"))
     if speed is None:  # some lines tag each direction instead
         speeds = [parse_speed_mph(tags.get(k)) for k in ("maxspeed:forward", "maxspeed:backward")]
@@ -197,10 +134,10 @@ def railway_properties(osm_id, tags):
     route_tracks = parse_route_tracks(tags.get("passenger_lines"), tags.get("tracks"))
     if route_tracks is not None:
         props["route_tracks"] = route_tracks
-    for key, prop in (("name", "name"), ("usage", "usage"), ("service", "service"), ("voltage", "volts"),
-                      ("ref", "elr"), ("railway:track_ref", "track")):
-        if tags.get(key):
-            props[prop] = tags[key]
+    for prop in CLASSIFIED:
+        found = classify(prop, tags)
+        if found:
+            props[prop] = found
     return props
 
 
@@ -273,7 +210,7 @@ def read_railways(pbf_path, log):
 
     ways = []
     tracker = osmium.IdTracker()
-    railway_filter = osmium.filter.TagFilter(*(("railway", kind) for kind in RAILWAY_KINDS))
+    railway_filter = osmium.filter.TagFilter(*(("railway", value) for value in RAILWAY_TAG_VALUES))
     for way in osmium.FileProcessor(str(pbf_path), osmium.osm.WAY).with_filter(railway_filter):
         tags = {tag.k: tag.v for tag in way.tags}
         ways.append((way.id, tags, [n.ref for n in way.nodes]))
@@ -301,6 +238,15 @@ def osm_timestamp(pbf_path):
 
 
 # --------------------------------------------------------------------- output
+def line_length_m(coords):
+    """Length of a line of (lng, lat) points, in metres."""
+    total = 0.0
+    for (ax, ay), (bx, by) in zip(coords, coords[1:]):
+        kx, ky = metres_per_degree((ay + by) / 2)
+        total += math.hypot((bx - ax) * kx, (by - ay) * ky)
+    return total
+
+
 def write_railways(railways, sections, output_dir, source):
     """Write the overview, the blocks and index.json.
 
@@ -322,11 +268,15 @@ def write_railways(railways, sections, output_dir, source):
         for key in blocks_touched(detail):
             blocks[key].append(feature(props, detail, fid=fid))
         if props.get("sec"):
-            coarse = rounded(simplify(detail, OVERVIEW_TOLERANCE_M), OVERVIEW_COORD_DECIMALS)
-            if len(coarse) >= 2:
-                cell = (math.floor(coarse[0][0] / OVERVIEW_CELL_DEG), math.floor(coarse[0][1] / OVERVIEW_CELL_DEG))
-                shared = tuple((k, props[k]) for k in OVERVIEW_PROPS if k in props)
-                overview[cell, shared].append(coarse)
+            shared = tuple((k, props[k]) for k in OVERVIEW_PROPS if k in props)
+        elif props.get("struct") and "service" not in props and line_length_m(detail) >= OVERVIEW_STRUCT_MIN_M:
+            shared = (("st", 1), ("struct", props["struct"]))
+        else:
+            continue
+        coarse = rounded(simplify(detail, OVERVIEW_TOLERANCE_M), OVERVIEW_COORD_DECIMALS)
+        if len(coarse) >= 2:
+            cell = (math.floor(coarse[0][0] / OVERVIEW_CELL_DEG), math.floor(coarse[0][1] / OVERVIEW_CELL_DEG))
+            overview[cell, shared].append(coarse)
 
     overview_features = [feature(dict(shared), parts, "MultiLineString") for (_, shared), parts in overview.items()]
     write_geojson(tmp_dir / "overview.geojson", overview_features, {"source": source})
@@ -338,6 +288,7 @@ def write_railways(railways, sections, output_dir, source):
         "detail_min_zoom": DETAIL_MIN_ZOOM,
         "tracks_min_zoom": TRACKS_MIN_ZOOM,
         "blocks": sorted(blocks),
+        "categories": map_categories(),
     }, separators=(",", ":")), encoding="utf-8")
 
     if output_dir.exists():

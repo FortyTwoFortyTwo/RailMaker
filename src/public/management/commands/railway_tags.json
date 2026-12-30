@@ -1,0 +1,7 @@
+{
+    "name": {"tag": "name", "sections": "most"},
+    "elr": {"tag": "ref", "sections": "most"},
+    "volts": {"tag": "voltage", "sections": "most"},
+    "track": {"tag": "railway:track_ref"},
+    "operator": {"tag": "operator"}
+}

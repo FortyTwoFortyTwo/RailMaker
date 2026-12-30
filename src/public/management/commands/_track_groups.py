@@ -2,7 +2,7 @@
 
 In GB OpenStreetMap most tracks are mapped one per way, so a four-track main line is four
 lines side by side. This turns them into one centreline per route, cut into sections where
-the number of tracks, the line speed or the electrification changes.
+the number of tracks, the line speed or a cut category (electrification) changes.
 
 How:
   1. Running lines (not sidings or yards) are grouped by route: by Engineer's Line Reference
@@ -17,8 +17,8 @@ How:
      (within COVER_M of an earlier centreline) is skipped, so each route is drawn once; the
      others start a new centreline, joined to a nearby one (within JOIN_M) at its ends so
      junctions and way ends stay connected.
-  4. Each centreline is cut into sections where the track count, line speed or
-     electrification changes. A stretch shorter than MIN_SECTION_M takes its neighbours'
+  4. Each centreline is cut into sections where the track count, the line speed or a "cut"
+     category (in railway_categories.json: electrification) changes. A stretch shorter than MIN_SECTION_M takes its neighbours'
      values, so crossovers, platform loops and speed boards a few metres apart on each track
      don't break a route into slivers.
 
@@ -34,6 +34,8 @@ few tens of metres the measuring spans.
 
 import math
 from collections import Counter, defaultdict
+
+from ._categories import CUT_CATEGORIES, cut_values, mode, section_values
 
 SAMPLE_M = 25.0
 REACH_M = 40.0
@@ -116,21 +118,15 @@ def point_segment(px, py, ax, ay, bx, by):
     return math.hypot(px - x, py - y), x, y
 
 
-def _mode(values):
-    return Counter(values).most_common(1)[0][0] if values else None
-
-
 def _key_fields(members, tagged):
     """The values a section is cut on, for the tracks at one point of a route, given their
     tagged route count (or None)."""
     speeds = [m["mph"] for m in members if m.get("mph")]
-    elecs = {m["elec"] for m in members} - {"unknown"}
-    elec = "unknown" if not elecs else elecs.pop() if len(elecs) == 1 else "mixed"
     return (
         tagged or len(members),
         max(speeds) if speeds else None,
         min(speeds) if speeds else None,
-        elec,
+        *cut_values(members),
     )
 
 
@@ -276,7 +272,7 @@ def _group_sections(tracks, pairs, measured_counts):
         keys = []
         for p in sampled:
             members = [tracks[m][0] for m in p[2]]
-            tagged = _mode([m["route_tracks"] for m in members if m.get("route_tracks")])
+            tagged = mode([m["route_tracks"] for m in members if m.get("route_tracks")])
             if tagged:
                 pairs[tagged, len(members)] += 1
             keys.append(_key_fields(members, tagged))
@@ -311,22 +307,18 @@ def _group_sections(tracks, pairs, measured_counts):
 
 
 def _section_props(key, members):
-    tracks_count, mph_max, mph_min, elec = key
+    tracks_count, mph_max, mph_min, *cut = key
     props = {
         "sec": 1,
-        "kind": _mode([m["kind"] for m in members]),
         "tracks": tracks_count,
         "route_tracks": tracks_count,
-        "elec": elec,
+        **{prop: value for prop, value in zip(CUT_CATEGORIES, cut) if value},
+        **section_values(members),
     }
     if mph_max is not None:
         props["mph"] = mph_max
         if mph_min is not None and mph_min != mph_max:
             props["mph_min"] = mph_min
-    for prop in ("name", "elr", "usage", "volts"):
-        value = _mode([m[prop] for m in members if m.get(prop)])
-        if value:
-            props[prop] = value
     props["ways"] = sorted(m["id"] for m in members)
     return props
 

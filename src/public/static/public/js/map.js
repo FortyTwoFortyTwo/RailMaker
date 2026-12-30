@@ -517,12 +517,18 @@
     }
 
     function elevationLegend() {
-        const stops = ELEVATION_STOPS.slice().reverse();
-        const gradient = stops.map(([, c], i) => `rgb(${c.join(",")}) ${(i / (stops.length - 1)) * 100}%`).join(",");
-        const labels = stops.map(([h]) => `<div>${fmt.format(h)} m</div>`).join("");
         return `<div class="legend-title">Height above sea level</div>` +
-            `<div class="elevation-scale"><div class="elevation-bar" style="background:linear-gradient(${gradient})"></div>` +
-            `<div class="elevation-labels">${labels}</div></div>`;
+            gradientScale(ELEVATION_STOPS.map(([h, c]) => [`${fmt.format(h)} m`, `rgb(${c.join(",")})`]));
+    }
+
+    // A colour bar, highest at the top, with its stops ([label, CSS colour], lowest first)
+    // labelled at even spacing.
+    function gradientScale(stops) {
+        const top = stops.slice().reverse();
+        const gradient = top.map(([, colour], i) => `${colour} ${(i / (top.length - 1)) * 100}%`).join(",");
+        const labels = top.map(([label]) => `<div>${label}</div>`).join("");
+        return `<div class="gradient-scale"><div class="gradient-bar" style="background:linear-gradient(${gradient})"></div>` +
+            `<div class="gradient-labels">${labels}</div></div>`;
     }
 
     // -------------------------------------- map pixels -> British National Grid
@@ -759,8 +765,9 @@
     // sections for small scales, and full-detail blocks (sections, tracks, sidings and yards)
     // from detail_min_zoom, of which only those on screen are downloaded. They're drawn by
     // their own MapLibre map, above the colour layers and the base map's roads and under its
-    // names, coloured by electrification, line speed or number of tracks. Like the base map,
-    // the pane ignores the mouse; hover asks MapLibre what's under the pointer instead.
+    // names, coloured by one of the categories (electrification, line speed, number of tracks,
+    // operator and so on) that index.json lists with their labels and colours. Like the base
+    // map, the pane ignores the mouse; hover asks MapLibre what's under the pointer instead.
     map.createPane("railways");
     map.getPane("railways").style.zIndex = 260;
     map.getPane("railways").style.pointerEvents = "none";
@@ -771,82 +778,46 @@
     // MapLibre zooms run one below Leaflet's here (512 px tiles against 256 px).
     const glZoom = leafletZoom => leafletZoom - 1;
 
-    const RAILWAY_UNKNOWN = "#a0a0a0"; // any value not recorded
-    // typical: the usual voltage, shown in the legend; hover shows the line's own instead.
-    const ELECTRIFICATION = {
-        ac_overhead: { label: "Overhead line, AC", typical: "25 kV", colour: "#d62728" },
-        dc_overhead: { label: "Overhead line, DC", colour: "#ff7f0e" },
-        dc_third_rail: { label: "Third rail, DC", typical: "750 V", colour: "#2ca02c" },
-        dc_fourth_rail: { label: "Fourth rail, DC", typical: "630 V", colour: "#1f77b4" },
-        dual: { label: "Overhead and third rail", colour: "#9467bd" },
-        other: { label: "Electrified, other", colour: "#e377c2" },
-        mixed: { label: "Mixed (tracks differ)", colour: "#bcbd22" },
-        none: { label: "Not electrified", colour: "#404040" },
-        unknown: { label: "Not recorded", colour: RAILWAY_UNKNOWN },
-    };
-    const SPEED_BREAKS = [30, 50, 75, 100, 125]; // mph
-    // Plasma: dark and slow to bright and fast, unlike any colour the base map uses for roads.
-    const SPEED_COLOURS = ["#0d0887", "#6a00a8", "#b12a90", "#e16462", "#fca636", "#f0f921"];
-    // Running lines on the route (route_tracks). Categorical: the counts are few and the
-    // common ones, 1, 2 and 4, need to be told apart at a glance.
-    const ROUTE_TRACK_CLASSES = [
-        { min: 1, label: "1 (single track)", colour: "#ff7f0e" },
-        { min: 2, label: "2", colour: "#1f77b4" },
-        { min: 3, label: "3", colour: "#17becf" },
-        { min: 4, label: "4", colour: "#d62728" },
-        { min: 5, label: "5–6", colour: "#9467bd" },
-        { min: 7, label: "7 or more", colour: "#8c564b" },
-    ];
-    const USAGE_LABELS = {
-        main: "Main line", branch: "Branch line", industrial: "Industrial", military: "Military",
-        tourism: "Heritage", test: "Test track", freight: "Freight",
-    };
-    const SERVICE_LABELS = { siding: "Siding", yard: "Yard", spur: "Spur", crossover: "Crossover" };
-    const KIND_LABELS = { rail: "Railway", light_rail: "Light rail", subway: "Underground / metro", narrow_gauge: "Narrow gauge" };
+    // A colouring from one of index.json's categories, by its shape: stops ([[number, colour]],
+    // blended between; past the top is drawn as it), steps ([{ from, label, colour }], each
+    // from its number up to the next's) or values ([{ value, label, colour, typical? }]).
+    // A line without the property, or with another value, is drawn as c.missing.
+    function railwayColouring(prop, c) {
+        const [missingLabel, missingColour] = c.missing;
+        let colour, body;
+        if (c.stops) {
+            const top = c.stops[c.stops.length - 1][0];
+            colour = ["interpolate", ["linear"], ["get", prop], ...c.stops.flat()];
+            body = gradientScale(c.stops.map(([n, col]) => [`${fmt.format(n)}${n === top ? "+" : ""} ${c.unit}`, col]));
+        } else if (c.steps) {
+            colour = ["step", ["get", prop], c.steps[0].colour, ...c.steps.slice(1).flatMap(st => [st.from, st.colour])];
+            body = c.steps.slice().reverse().map(st => swatchRow(st.colour, st.label)).join("");
+        } else {
+            colour = ["match", ["get", prop], ...c.values.flatMap(v => [v.value, v.colour]), missingColour];
+            body = c.values.map(v => swatchRow(v.colour, v.typical ? `${v.label} (${v.typical})` : v.label)).join("");
+        }
+        return {
+            label: c.label,
+            colour: ["case", ["has", prop], colour, missingColour],
+            legend: () => `<div class="legend-title">${c.title}</div>${body}${swatchRow(missingColour, missingLabel)}`,
+        };
+    }
 
-    const RAILWAY_COLOURINGS = {
-        electrification: {
-            label: "Electrification",
-            colour: ["match", ["get", "elec"],
-                ...Object.entries(ELECTRIFICATION).flatMap(([key, e]) => [key, e.colour]),
-                RAILWAY_UNKNOWN],
-            legend() {
-                const rows = Object.values(ELECTRIFICATION)
-                    .map(e => swatchRow(e.colour, e.typical ? `${e.label} (${e.typical})` : e.label)).join("");
-                return `<div class="legend-title">Railway electrification</div>${rows}`;
-            },
-        },
-        speed: {
-            label: "Line speed",
-            colour: ["case", ["has", "mph"],
-                ["step", ["get", "mph"], SPEED_COLOURS[0], ...SPEED_BREAKS.flatMap((b, i) => [b, SPEED_COLOURS[i + 1]])],
-                RAILWAY_UNKNOWN],
-            legend() {
-                const rows = SPEED_COLOURS.map((colour, i) => {
-                    const lo = SPEED_BREAKS[i - 1], hi = SPEED_BREAKS[i];
-                    return swatchRow(colour, lo === undefined ? `under ${hi} mph` : hi === undefined ? `${lo} mph and over` : `${lo}–${hi - 1} mph`);
-                }).reverse().join("");
-                return `<div class="legend-title">Railway line speed</div>${rows}${swatchRow(RAILWAY_UNKNOWN, "Not recorded")}`;
-            },
-        },
-        tracks: {
-            label: "Number of tracks",
-            colour: ["case", ["has", "route_tracks"],
-                ["step", ["get", "route_tracks"], ROUTE_TRACK_CLASSES[0].colour,
-                    ...ROUTE_TRACK_CLASSES.slice(1).flatMap(c => [c.min, c.colour])],
-                RAILWAY_UNKNOWN],
-            legend() {
-                const rows = ROUTE_TRACK_CLASSES.slice().reverse().map(c => swatchRow(c.colour, c.label)).join("");
-                return `<div class="legend-title">Tracks on the route</div>${rows}${swatchRow(RAILWAY_UNKNOWN, "Not recorded")}`;
-            },
-        },
-    };
+    // Every colouring, from index.json's categories in their order (those marked picker: false
+    // only name things in hover).
+    function railwayColourings(categories) {
+        const colourings = {};
+        for (const [prop, c] of Object.entries(categories)) {
+            if (c.picker !== false) colourings[prop] = railwayColouring(prop, c);
+        }
+        return colourings;
+    }
 
     // Line width: grows with zoom, and by half again for each extra track on a line tagged
     // with more than one (in GB most tracks are mapped one per line, so they just sit side by
     // side). Sidings and yards are thinner. extra is added in pixels, for the outline.
     function railwayWidth(scale, extra = 0) {
-        const tracks = ["+", 1, ["*", 0.5, ["-", ["min", ["get", "tracks"], 6], 1]]];
+        const tracks = ["+", 1, ["*", 0.5, ["-", ["min", ["coalesce", ["get", "tracks"], 1], 6], 1]]];
         // Zoomed in, each line is usually one track, a few metres from the next, so the width
         // levels off rather than growing into its neighbours.
         const stops = [[5, 0.8], [9, 1.5], [12, 2], [16, 2.5]];
@@ -857,25 +828,34 @@
     // What's drawn at each zoom: route sections (one line per route, as wide as its track
     // count) up to tracks_min_zoom, then the tracks themselves; sidings and yards from the
     // detail zoom. Each gets a dark outline so it stands out from the roads and colour layers.
-    // [id, source, filter, from zoom, to zoom, width scale]
+    // Bridges and tunnels, shown only when colouring by them, go over the sections (which
+    // have none): from the overview's own, then the detail tracks'. From tracks_min_zoom the
+    // tracks themselves are coloured by theirs.
+    // [id, source, filter, from zoom, to zoom, width scale, only when colouring by]
     function railwayLayerGroups(manifest) {
         const detail = manifest.detail_min_zoom;
         const tracks = manifest.tracks_min_zoom;
         const isSection = ["==", ["get", "sec"], 1];
         const isService = ["has", "service"];
+        const isTrack = ["all", ["!", isSection], ["!", isService]];
         return [
-            ["overview-sections", "overview", null, undefined, detail, 1],
+            ["overview-sections", "overview", isSection, undefined, detail, 1],
             ["detail-sections", "detail", isSection, detail, tracks, 1],
             ["detail-service", "detail", isService, detail, undefined, 0.6],
-            ["detail-tracks", "detail", ["all", ["!", isSection], ["!", isService]], tracks, undefined, 1],
+            ["detail-tracks", "detail", isTrack, tracks, undefined, 1],
+            ["overview-structures", "overview", ["has", "st"], undefined, detail, 1.6, "struct"],
+            ["detail-structures", "detail", ["all", isTrack, ["has", "struct"]], detail, tracks, 1.6, "struct"],
         ];
     }
 
     // Outlines first, under every line, so an outline never covers the line next to it.
     function railwayLayers(manifest, colour) {
         const groups = railwayLayerGroups(manifest);
-        const layer = ([id, source, filter, minzoom, maxzoom], suffix, paint) => {
-            const l = { id: `${id}-${suffix}`, type: "line", source, paint, layout: { "line-cap": "round", "line-join": "round" } };
+        const layer = ([id, source, filter, minzoom, maxzoom, , only], suffix, paint) => {
+            const l = {
+                id: `${id}-${suffix}`, type: "line", source, paint, metadata: { only },
+                layout: { "line-cap": only ? "butt" : "round", "line-join": "round", visibility: only ? "none" : "visible" },
+            };
             if (filter) l.filter = filter;
             if (minzoom !== undefined) l.minzoom = glZoom(minzoom);
             if (maxzoom !== undefined) l.maxzoom = glZoom(maxzoom);
@@ -900,13 +880,14 @@
         let layer = null;     // the MapLibre layer, made when first shown
         let styleReady = null; // resolves once its layers and sources exist
         let index = null;
-        let layerIds = [];    // every layer, and the coloured lines (not outlines) among them
+        let colourings = {};  // from railwayColourings, once the index is loaded
+        let labels = {};      // category property -> value -> its entry, for hover
+        let layers = [];      // every layer, and the ids of the coloured lines (not outlines)
         let lineIds = [];
         let generation = 0;   // which view the latest block request was for
         let shownKeys = "";   // the blocks in the detail source now
         const blockCache = new LruCache(RAILWAY_BLOCK_CACHE_LIMIT);
 
-        const loadIndex = once(() => fetchJson(indexUrl, "Railway data"));
         const glMap = () => layer && layer.getMaplibreMap();
         const loadBlock = key => cachedLoad(blockCache, key,
             () => fetchJson(new URL(`blocks/${key}.geojson`, indexUrl), `Railway block ${key}`));
@@ -937,11 +918,9 @@
             }).catch(err => console.error(err));
         }
 
-        function create(manifest) {
-            index = { ...manifest, available: new Set(manifest.blocks) };
-            const layers = railwayLayers(manifest, RAILWAY_COLOURINGS[colouring].colour);
-            layerIds = layers.map(l => l.id);
-            lineIds = layerIds.filter(id => id.endsWith("-line"));
+        function create() {
+            layers = railwayLayers(index, colourings[colouring].colour);
+            lineIds = layers.map(l => l.id).filter(id => id.endsWith("-line"));
             layer = L.maplibreGL({ pane: "railways", style: {
                 version: 8,
                 sources: {
@@ -952,7 +931,7 @@
             } }).addTo(map);
             const gl = glMap();
             styleReady = new Promise(resolve => {
-                if (gl.getLayer(layerIds[0])) resolve();
+                if (gl.getLayer(lineIds[0])) resolve();
                 else gl.once("style.load", resolve);
             });
             styleReady.then(updateDetail);
@@ -963,26 +942,27 @@
             if (!gl) return;
             const on = colouring !== "off";
             styleReady.then(() => {
-                for (const id of layerIds) gl.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+                for (const l of layers) {
+                    const shown = on && (!l.metadata.only || l.metadata.only === colouring);
+                    gl.setLayoutProperty(l.id, "visibility", shown ? "visible" : "none");
+                }
                 if (!on) return;
-                for (const id of lineIds) gl.setPaintProperty(id, "line-color", RAILWAY_COLOURINGS[colouring].colour);
+                for (const id of lineIds) gl.setPaintProperty(id, "line-color", colourings[colouring].colour);
                 updateDetail();
             });
         }
 
         function renderRailwayLegend() {
             if (colouring === "off") return legendPanel.hide();
-            let html = RAILWAY_COLOURINGS[colouring].legend();
-            if (index) {
-                const zoom = map.getZoom();
-                if (zoom < index.detail_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for sidings and yards</div>`;
-                else if (zoom < index.tracks_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for each track</div>`;
-            }
+            let html = colourings[colouring].legend();
+            const zoom = map.getZoom();
+            if (zoom < index.detail_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for sidings and yards</div>`;
+            else if (zoom < index.tracks_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for each track</div>`;
             legendPanel.show(html);
         }
 
         function set(name) {
-            if (name !== "off" && !Object.hasOwn(RAILWAY_COLOURINGS, name)) name = "electrification";
+            if (name !== "off" && !Object.hasOwn(colourings, name)) name = Object.keys(colourings)[0];
             const wasOn = colouring !== "off";
             const on = name !== "off";
             colouring = name;
@@ -994,20 +974,8 @@
                 else map.attributionControl.removeAttribution(RAILWAYS_ATTRIBUTION);
             }
             if (!on) lineInfo.hide();
-            if (on && !layer) {
-                loadIndex()
-                    .then(manifest => {
-                        if (!layer) create(manifest);
-                        apply();
-                        renderRailwayLegend();
-                    })
-                    .catch(err => {
-                        console.error(err);
-                        if (colouring !== "off") lineInfo.show("Couldn't load the railway data.");
-                    });
-            } else {
-                apply();
-            }
+            if (on && !layer) create();
+            apply();
             renderRailwayLegend();
         }
 
@@ -1020,26 +988,35 @@
             }).join(" / ");
         }
 
+        // A category value's label, or null.
+        const label = (prop, value) => (labels[prop].get(value) || {}).label || null;
+
+        // The names in one hover row (infra or about) of the categories that say they go in
+        // it, in index.json's order: each's label, or the copied tag it prefers (hover_tag),
+        // after its hover_prefix.
+        function hoverRow(p, row) {
+            return Object.entries(index.categories).filter(([, c]) => c.hover === row).map(([prop, c]) => {
+                const text = c.hover_tag && p[c.hover_tag] ? escapeHtml(p[c.hover_tag]) : label(prop, p[prop]);
+                return text && c.hover_prefix ? `${c.hover_prefix} ${text}` : text;
+            }).filter(Boolean);
+        }
+
         function describe(p) {
             // A route section's tracks can have different speeds: fast and slow lines.
             const speed = !p.mph ? "speed not recorded"
                 : p.mph_min ? `${fmt.format(p.mph_min)}–${fmt.format(p.mph)} mph` : `${fmt.format(p.mph)} mph`;
             // The voltage tagged on this line, or else the usual one. (A mixed section's
             // voltage would be just one of its tracks'.)
-            const e = ELECTRIFICATION[p.elec] || ELECTRIFICATION.unknown;
-            const volts = p.volts && p.elec !== "mixed" ? formatVolts(p.volts) : e.typical;
+            const e = labels.elec.get(p.elec) || { label: "Electrification not recorded" };
+            const volts = p.volts && !e.mixed ? formatVolts(p.volts) : e.typical;
             const elec = volts ? `${e.label} (${volts})` : e.label;
-            const what = [
-                SERVICE_LABELS[p.service] || (p.service ? escapeHtml(p.service) : null),
-                USAGE_LABELS[p.usage] || (p.usage ? escapeHtml(p.usage) : null),
-                KIND_LABELS[p.kind],
-            ].filter(Boolean).join(" &middot; ");
             // In GB each track is usually its own line, carrying the route's count: say which
             // track it is and how many the route has, rather than "1 track".
             const track = p.track ? `${escapeHtml(p.track)}, ` : "";
             const tracks = p.route_tracks
                 ? (p.route_tracks === 1 ? `${track}single-track route` : `${track}${fmt.format(p.route_tracks)}-track route`)
                 : `${track}${fmt.format(p.tracks)} track${p.tracks === 1 ? "" : "s"}`;
+            const infra = hoverRow(p, "infra").join(" &middot; ");
             const ids = [
                 p.sec ? "Route section" : null,
                 p.elr ? `ELR ${escapeHtml(p.elr)}` : null,
@@ -1048,7 +1025,8 @@
             return `<strong>${p.name ? escapeHtml(p.name) : "Unnamed line"}</strong><br>` +
                 `${tracks} &middot; ${speed}<br>` +
                 `${elec}<br>` +
-                `<span class="text-muted">${[what, ...ids].filter(Boolean).join(" &middot; ")}</span>`;
+                (infra ? `${infra}<br>` : "") +
+                `<span class="text-muted">${[...hoverRow(p, "about"), ...ids].filter(Boolean).join(" &middot; ")}</span>`;
         }
 
         // Shows the line under the mouse, if any. Returns whether there was one.
@@ -1067,14 +1045,29 @@
             const r = 5; // px either side, so thin lines are easy to hit
             if (!lineIds.length || !gl.getLayer(lineIds[0])) return null; // style still loading
             const features = gl.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: lineIds });
-            return features.length ? features[0].properties : null;
+            // The overview's bridges and tunnels carry only what they are: describe the route
+            // section under them, adding that.
+            const line = features.find(f => !f.properties.st);
+            const structure = features.find(f => f.properties.st);
+            if (!line) return null;
+            return structure ? { ...line.properties, struct: structure.properties.struct } : line.properties;
         }
 
+        // The picker comes with the index, which says what lines can be coloured by.
         function addControl() {
-            const options = { off: "Off" };
-            for (const [name, c] of Object.entries(RAILWAY_COLOURINGS)) options[name] = c.label;
-            radioPicker("Railways", "railways", options, set);
-            set(loadSetting(RAILWAYS_STORAGE_KEY) || "electrification");
+            fetchJson(indexUrl, "Railway data").then(manifest => {
+                index = { ...manifest, available: new Set(manifest.blocks) };
+                colourings = railwayColourings(manifest.categories);
+                labels = Object.fromEntries(Object.entries(manifest.categories)
+                    .map(([prop, c]) => [prop, new Map((c.values || []).map(v => [v.value, v]))]));
+                const options = { off: "Off" };
+                for (const [name, c] of Object.entries(colourings)) options[name] = c.label;
+                radioPicker("Railways", "railways", options, set);
+                set(loadSetting(RAILWAYS_STORAGE_KEY));
+            }).catch(err => {
+                console.error(err);
+                lineInfo.show("Couldn't load the railway data.");
+            });
         }
 
         map.on("moveend", updateDetail);

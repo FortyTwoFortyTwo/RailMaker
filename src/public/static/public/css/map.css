@@ -28,9 +28,9 @@ html, body { height: 100%; margin: 0; }
     vertical-align: -1px;
     border: 1px solid rgba(0, 0, 0, 0.15);
 }
-.elevation-scale { display: flex; gap: 6px; height: 160px; margin: 12px 0 8px; }
-.elevation-bar { width: 16px; border: 1px solid rgba(0, 0, 0, 0.15); }
-.elevation-labels {
+.gradient-scale { display: flex; gap: 6px; height: 160px; margin: 12px 0 8px; }
+.gradient-bar { width: 16px; border: 1px solid rgba(0, 0, 0, 0.15); }
+.gradient-labels {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
