@@ -13,7 +13,7 @@
     const GB_BOUNDS = L.latLngBounds([49.9, -6.4], [58.7, 1.8]);
     const map = L.map(mapEl, {
         minZoom: 5,
-        maxZoom: 16,
+        maxZoom: 18,
         // Room to pan to the Western Isles, Shetland and the Channel, not across Ireland.
         maxBounds: [[48.5, -11.0], [62.0, 5.0]],
     });
@@ -116,6 +116,13 @@
                 if (layer.type !== "symbol") return !DROP_LINES.has(layerGroup(layer));
                 if (!KEEP_LABELS.has(layerGroup(layer))) return false;
                 layer.filter = layer.filter ? ["all", filterExpression(layer.filter), WITHIN_GB] : WITHIN_GB;
+                if (layer.layout && layer.layout["icon-image"]) {
+                    // No town dots (they look like our stations): just the name, centred where
+                    // the dot was rather than beside it.
+                    delete layer.layout["icon-image"];
+                    delete layer.layout["icon-padding"];
+                    Object.assign(layer.layout, { "text-anchor": "center", "text-offset": [0, 0], "text-justify": "center" });
+                }
                 return true;
             });
             return style;
@@ -169,6 +176,25 @@
         applyRoadsShown();
     }
 
+    // Hides the street map's town and neighbourhood names that a station's name shows (the
+    // railways say which: see reportTowns there), once it has loaded. Each label layer keeps
+    // its own filter, with those names left out.
+    const TOWN_LABELS = new Set(["City small scale", "City large scale", "Neighborhood"]);
+    let townNames = null;     // the MapLibre map drawing the street map's names
+    let townLayers = [];      // [{ id, filter, field }]: each town label layer, its name's field
+    let hiddenTowns = [];
+    function applyHiddenTowns() {
+        if (!townNames) return;
+        for (const { id, filter, field } of townLayers) {
+            townNames.setFilter(id, hiddenTowns.length
+                ? ["all", filter, ["!", ["in", ["get", field], ["literal", hiddenTowns]]]] : filter);
+        }
+    }
+    function hideTownNames(names) {
+        hiddenTowns = names;
+        applyHiddenTowns();
+    }
+
     // Resolves with the street map's style once it's drawn; rejects if it can't be.
     const streetMapDrawn = streetMapStyle()
         .then(style => {
@@ -190,7 +216,20 @@
                 };
                 if (gl.isStyleLoaded()) ready();
                 else gl.once("style.load", ready);
-                clipToGbZone(add(namesStyle(style), "basemapNames"));
+                const namesLayerStyle = namesStyle(style);
+                const names = add(namesLayerStyle, "basemapNames");
+                clipToGbZone(names);
+                const namesGl = names.getMaplibreMap();
+                const namesReady = () => {
+                    // Their text is one field, e.g. "{_name}".
+                    townLayers = namesLayerStyle.layers
+                        .filter(layer => TOWN_LABELS.has(layerGroup(layer)) && /^\{\w+\}$/.test(layer.layout["text-field"]))
+                        .map(layer => ({ id: layer.id, filter: layer.filter, field: layer.layout["text-field"].slice(1, -1) }));
+                    townNames = namesGl;
+                    applyHiddenTowns();
+                };
+                if (namesGl.isStyleLoaded()) namesReady();
+                else namesGl.once("style.load", namesReady);
             } catch (err) {
                 added.forEach(layer => map.removeLayer(layer));
                 throw err;
@@ -205,7 +244,7 @@
             L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
                 attribution: ESRI_ATTRIBUTION,
                 pane: "basemap",
-                maxZoom: 16,
+                maxZoom: 18,
             }).addTo(map);
         });
 
@@ -1013,7 +1052,8 @@
         const tracks = manifest.tracks_min_zoom;
         const isSection = ["==", ["get", "sec"], 1];
         const isService = ["has", "service"];
-        const isTrack = ["all", ["!", isSection], ["!", isService]];
+        // Platforms are in the detail blocks too, drawn by stationLayers.
+        const isTrack = ["all", ["!", isSection], ["!", isService], ["!", ["has", "pf"]]];
         return [
             ["detail-service", "detail", isService, detail, undefined, 0.6],
             ["overview-sections", "overview", isSection, undefined, detail, 1, undefined, "no-struct"],
@@ -1022,6 +1062,71 @@
             ["overview-structures", "overview", ["has", "st"], undefined, detail, 1.6, "struct", "struct"],
             ["detail-structures", "detail", ["all", isTrack, ["has", "struct"]], detail, tracks, 1.6, "struct"],
         ];
+    }
+
+    // Stations and platforms: [under the lines, over them]. Platforms (pale grey, numbered
+    // when zoomed right in) go under the tracks they're beside; stations (white dots, with
+    // their names) over every line, from stations_min_zoom; where names would overlap, the
+    // station with more platforms wins. They're always neutral in colour, whatever the lines
+    // are coloured by, but hidden with their lines: each platform carries what the legend
+    // filters by from the track beside it, and each station comes once for each set of those
+    // its lines have (the copies drawn on top of each other), so it shows while any of its
+    // lines does. Like the route sections, they record everything but bridges and tunnels.
+    function stationLayers(manifest) {
+        const isPlatform = type => ["all", ["has", "pf"], ["==", ["geometry-type"], type]];
+        const layer = (id, type, source, spec) => ({
+            id, type, source, metadata: { carries: "no-struct" }, ...spec,
+            layout: { visibility: "visible", ...spec.layout },
+            ...(spec.minzoom !== undefined ? { minzoom: glZoom(spec.minzoom) } : {}),
+        });
+        const platforms = manifest.platforms_min_zoom;
+        const numbers = {
+            "text-field": ["get", "ref"], "text-font": ["Arial Bold"], "text-size": 11,
+        };
+        const numberPaint = { "text-color": "#333", "text-halo-color": "#fff", "text-halo-width": 1 };
+        const dot = radius => ({
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], ...radius.flatMap(([z, r]) => [glZoom(z), r])],
+            "circle-color": "#ffffff",
+            "circle-stroke-color": "#1a1a1a",
+            "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], glZoom(6), 1, glZoom(14), 2],
+        });
+        const names = {
+            "text-field": ["get", "name"], "text-font": ["Arial Bold"],
+            "text-size": ["interpolate", ["linear"], ["zoom"], glZoom(9), 11, glZoom(16), 13],
+            // Always to the right: a station's copies (see above) then put their names in the
+            // same place, so only one is drawn. (Free to move, each would find its own spot.)
+            "text-anchor": "left", "text-offset": [0.7, 0], "text-justify": "left", "text-max-width": 9,
+            "symbol-sort-key": ["-", 0, ["coalesce", ["get", "plats"], 0]],
+        };
+        const namePaint = { "text-color": "#1a1a1a", "text-halo-color": "#ffffff", "text-halo-width": 1.5 };
+        const under = [
+            layer("platforms-fill", "fill", "detail", {
+                filter: isPlatform("Polygon"), minzoom: platforms,
+                paint: { "fill-color": "#d4d4d4", "fill-outline-color": "#555555" },
+            }),
+            layer("platforms-edge", "line", "detail", {
+                filter: isPlatform("LineString"), minzoom: platforms,
+                layout: { "line-cap": "round" }, paint: { "line-color": "#a8a8a8", "line-width": 3 },
+            }),
+        ];
+        const over = [
+            layer("platforms-number", "symbol", "detail", {
+                filter: ["all", isPlatform("Polygon"), ["has", "ref"]], minzoom: platforms + 1,
+                layout: numbers, paint: numberPaint,
+            }),
+            layer("platforms-edge-number", "symbol", "detail", {
+                filter: ["all", isPlatform("LineString"), ["has", "ref"]], minzoom: platforms + 1,
+                layout: { ...numbers, "symbol-placement": "line-center" }, paint: numberPaint,
+            }),
+            layer("stations-dot", "circle", "stations", {
+                minzoom: manifest.stations_min_zoom,
+                paint: dot([[10, 3], [12, 4], [16, 6], [18, 8]]),
+            }),
+            layer("stations-name", "symbol", "stations", {
+                filter: ["has", "name"], minzoom: manifest.station_names_min_zoom, layout: names, paint: namePaint,
+            }),
+        ];
+        return [under, over];
     }
 
     // Outlines first, under every line, so an outline never covers the line next to it.
@@ -1037,7 +1142,9 @@
             if (maxzoom !== undefined) l.maxzoom = glZoom(maxzoom);
             return l;
         };
+        const [under, over] = stationLayers(manifest);
         return [
+            ...under,
             ...groups.map(g => layer(g, "casing", {
                 "line-color": "#1a1a1a", "line-opacity": 0.75, "line-width": railwayWidth(g[5], 1),
             })),
@@ -1046,6 +1153,7 @@
                 l.layout["line-sort-key"] = colouring.sortKey;
                 return l;
             }),
+            ...over,
         ];
     }
 
@@ -1064,6 +1172,7 @@
         let labels = {};      // category property -> value -> its entry, for hover
         let layers = [];      // every layer, and the ids of the coloured lines (not outlines)
         let lineIds = [];
+        const STATION_HOVER_LAYERS = ["stations-dot", "platforms-fill", "platforms-edge"]; // found before lines
         let generation = 0;   // which view the latest block request was for
         let shownKeys = "";   // the blocks in the detail source now
         const blockCache = new LruCache(RAILWAY_BLOCK_CACHE_LIMIT);
@@ -1103,9 +1212,11 @@
             lineIds = layers.map(l => l.id).filter(id => id.endsWith("-line"));
             layer = L.maplibreGL({ pane: "railways", style: {
                 version: 8,
+                glyphs: `${ESRI_VECTOR_URL}/resources/fonts/{fontstack}/{range}.pbf`, // station names
                 sources: {
                     overview: { type: "geojson", data: new URL("overview.geojson", indexUrl).href },
                     detail: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+                    stations: { type: "geojson", data: new URL("stations.geojson", indexUrl).href },
                 },
                 layers,
             } }).addTo(map);
@@ -1115,7 +1226,65 @@
                 else gl.once("style.load", resolve);
             });
             styleReady.then(updateDetail);
+            gl.on("idle", () => reportTowns()); // the stations loaded, or filtered differently
         }
+
+        // The town names a station's name already shows: its name, and the words it starts
+        // with, spaced or hyphenated ("Canterbury East": Canterbury; "Wigan North Western":
+        // Wigan, Wigan North; "Birchington-on-Sea": Birchington, Birchington-on),
+        // and the same for each part after "&", "and", "for" or a comma ("Blundellsands &
+        // Crosby": Crosby). "St" is also written "Saint", as the street map does.
+        function townsNamedBy(name) {
+            const towns = [];
+            for (const part of name.split(/\s+(?:&|and|for)\s+|[,()/]/)) {
+                // Each word with the space or hyphen after it, so they join back as written.
+                const words = part.trim().match(/[^\s-]+[\s-]*/g) || [];
+                for (let n = 1; n <= words.length; n++) {
+                    const town = words.slice(0, n).join("").replace(/[\s-]+$/, "");
+                    towns.push(town);
+                    if (/^St\.?\s/.test(town)) towns.push(town.replace(/^St\.?/, "Saint"));
+                }
+            }
+            return towns;
+        }
+
+        // Tells the street map which town names the station names will show, so it leaves
+        // them out: from station_names_min_zoom, the towns named by every station shown (by
+        // the legend's filters too) in the view or just beyond it. Worked out ahead, as a zoom
+        // starts (for where it ends) and while panning, so the towns go just before the
+        // station names come. Only when they've changed.
+        let reportedNames = "";
+        function reportTowns(zoom = map.getZoom(), bounds = map.getBounds()) {
+            const gl = glMap();
+            let names = [];
+            if (gl && index && colouring !== "off" && zoom >= index.station_names_min_zoom && gl.getLayer("stations-dot")) {
+                const filter = gl.getFilter("stations-dot");
+                const near = bounds.pad(0.25);
+                const found = new Set();
+                for (const f of gl.querySourceFeatures("stations", filter ? { filter } : {})) {
+                    const [lng, lat] = f.geometry.coordinates;
+                    if (f.properties.name && near.contains([lat, lng])) townsNamedBy(f.properties.name).forEach(t => found.add(t));
+                }
+                names = [...found].sort();
+            }
+            const key = names.join("\n");
+            if (key === reportedNames) return;
+            reportedNames = key;
+            hideTownNames(names);
+        }
+        // The view a zoom will end at.
+        function boundsAt(center, zoom) {
+            const half = map.getSize().divideBy(2);
+            const c = map.project(center, zoom);
+            return L.latLngBounds(map.unproject(c.subtract(half), zoom), map.unproject(c.add(half), zoom));
+        }
+        map.on("zoomanim", e => reportTowns(e.zoom, boundsAt(e.center, e.zoom)));
+        let lastReport = 0;
+        map.on("move", () => {
+            const now = performance.now();
+            if (now - lastReport > 150) { lastReport = now; reportTowns(); }
+        });
+        map.on("moveend", () => reportTowns());
 
         function apply() {
             const gl = glMap();
@@ -1237,6 +1406,9 @@
             const zoom = map.getZoom();
             if (zoom < index.detail_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for sidings and yards</div>`;
             else if (zoom < index.tracks_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for each track</div>`;
+            const stations = zoom < index.stations_min_zoom ? "Zoom in for stations"
+                : zoom < index.platforms_min_zoom ? "Stations &middot; zoom in for platforms" : "Stations and platforms";
+            html += `<div class="legend-note"><span class="station-swatch"></span>${stations}</div>`;
             legendPanel.show(html);
             if (c.range) showRange(railwayRange(c, states));
         }
@@ -1473,12 +1645,55 @@
                 `<span class="text-muted">${[...hoverRow(p, "about"), ...ids].filter(Boolean).join(" &middot; ")}</span>`;
         }
 
-        // Shows the line under the mouse, if any. Returns whether there was one.
+        // "OSM node 123" or "OSM way 123", for a station's id ("n123", "w123").
+        const osmName = id => `OSM ${id[0] === "n" ? "node" : "way"} ${escapeHtml(id.slice(1))}`;
+        const STATION_KINDS = {
+            rail: "Station", narrow_gauge: "Narrow gauge station",
+            subway: "Underground / metro station", light_rail: "Light rail station",
+        };
+        const STEP_FREE = { yes: "Wheelchair accessible", limited: "Limited wheelchair access", no: "Not wheelchair accessible" };
+
+        function describeStation(p) {
+            const kind = p.her ? "Heritage railway station" : STATION_KINDS[p.kind] || "Station";
+            const plats = p.plats ? ` &middot; ${fmt.format(p.plats)} platform${p.plats === 1 ? "" : "s"}` : "";
+            const by = [p.operator, p.network && p.network !== p.operator ? p.network : null].filter(Boolean).map(escapeHtml);
+            const about = [p.wc ? STEP_FREE[p.wc] : null, osmName(p.id)].filter(Boolean);
+            return `<strong>${p.name ? escapeHtml(p.name) : "Unnamed station"}</strong>${p.crs ? ` (${escapeHtml(p.crs)})` : ""}<br>` +
+                `${kind}${plats}<br>` +
+                (by.length ? `${by.join(" &middot; ")}<br>` : "") +
+                `<span class="text-muted">${about.join(" &middot; ")}</span>`;
+        }
+
+        function describePlatform(p) {
+            const refs = (p.ref || "").split(/[;,]/).map(r => r.trim()).filter(Boolean).map(escapeHtml);
+            const title = !refs.length ? "Platform"
+                : refs.length === 1 ? `Platform ${refs[0]}`
+                    : `Platforms ${refs.slice(0, -1).join(", ")} and ${refs[refs.length - 1]}`;
+            const about = [p.name ? escapeHtml(p.name) : null, p.cov ? "Covered" : null, `OSM way ${escapeHtml(p.id)}`].filter(Boolean);
+            return `<strong>${title}</strong>${p.stn ? `<br>${escapeHtml(p.stn)}` : ""}<br>` +
+                `<span class="text-muted">${about.join(" &middot; ")}</span>`;
+        }
+
+        // Shows the station, platform or line under the mouse, if any. Returns whether there
+        // was one.
         function hover(e) {
-            const found = findLine(e);
-            if (found) lineInfo.show(describe(found));
+            const station = findStation(e);
+            const found = station ? null : findLine(e);
+            if (station) lineInfo.show(station.pf ? describePlatform(station) : describeStation(station));
+            else if (found) lineInfo.show(describe(found));
             else lineInfo.hide();
-            return Boolean(found);
+            return Boolean(station || found);
+        }
+
+        // Properties of the station (or else platform) under the mouse, or null.
+        function findStation(e) {
+            const gl = glMap();
+            if (!gl || colouring === "off" || !gl.getLayer(STATION_HOVER_LAYERS[0])) return null;
+            const p = gl.project([e.latlng.lng, e.latlng.lat]);
+            const r = 4;
+            const features = gl.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: STATION_HOVER_LAYERS });
+            const found = features.find(f => !f.properties.pf) || features[0];
+            return found ? found.properties : null;
         }
 
         // Properties of the line under the mouse, or null.

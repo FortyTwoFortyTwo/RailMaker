@@ -128,6 +128,11 @@ TAGS = load_tags()
 _RULES = _compile_rules(CATEGORIES, CATEGORIES_PATH)
 # The categories classify gives a way from its tags (not the numbers).
 CLASSIFIED = tuple(_RULES)
+# The properties the map's legend filters lines by (those it colours by), which stations and
+# platforms take from their tracks, so they're hidden with them: all but bridges and tunnels,
+# which a station doesn't share with its line.
+FILTERED_PROPS = ("mph", "route_tracks", *(prop for prop, c in CATEGORIES.items()
+                                           if c.get("picker") is not False and "values" in c and prop != "struct"))
 # The railway=* values read from the extract: those the kind category's rules name.
 RAILWAY_TAG_VALUES = tuple(test for v in CATEGORIES["kind"]["values"] for rule in v["when"]
                            for tag, test in rule.items() if tag == "railway")
