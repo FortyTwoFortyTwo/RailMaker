@@ -1,0 +1,46 @@
+{% load static %}
+{% load macros %}
+
+{% macro title %}
+    {% block title %}{% endblock %}
+{% endmacro %}
+
+{% macro description %}
+    {% block description %}{% endblock %}
+{% endmacro %}
+
+<!DOCTYPE html>
+<html lang="en-GB" prefix="og: https://ogp.me/ns#">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <link rel="icon" href="{% static 'imgs/favicon.ico' %}">
+    <title>{% usemacro title %} | RailMaker</title>
+    <meta property="og:title" content="{% usemacro title %} | RailMaker"/>
+    <meta property="og:url" content="{{ request.build_absolute_uri }}"/>
+    <meta property="og:description" content="{% usemacro description %}"/>
+    <meta property="og:type" content="{% block og_type %}website{% endblock %}"/>
+    <meta property="og:site_name" content="RailMaker"/>
+    <meta name="description" content="{% usemacro description %}">
+
+    <!-- Bootstrap -->
+    <link rel="stylesheet" href="{% static "bootstrap/css/bootstrap.min.css" %}">
+    <script src="{% static "bootstrap/js/bootstrap.bundle.min.js" %}"></script>
+
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="{% static "fontawesome/css/all.min.css" %}">
+
+    <!-- JQuery -->
+    <script src="{% static "jquery/js/jquery-3.6.0.min.js" %}"></script>
+
+    {% block head %}{% endblock %}
+</head>
+
+<body class="{% block body_class %}{% endblock %}">
+    {% block divcontent %}<div>{% endblock %}
+        {% block content %}
+        {% endblock %}
+    {% block enddivcontent %}</div>{% endblock %}
+</body>
+
+</html>
