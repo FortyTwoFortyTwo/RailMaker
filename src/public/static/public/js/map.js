@@ -1,0 +1,793 @@
+(function () {
+    "use strict";
+
+    const mapEl = document.getElementById("map");
+    const GB_OUTLINE_URL = mapEl.dataset.gbOutlineUrl;
+    const OUTPUT_AREAS_URL = new URL(mapEl.dataset.outputAreasUrl, location.href);
+    const STORAGE_KEY = "railmaker.mapColouring";
+    const TILE = 256;
+
+    // ---------------------------------------------------------------- base map
+    // Mainland Great Britain, from the Lizard to Dunnet Head and Ardnamurchan to Lowestoft.
+    // The map opens fitted to this, so it's centred on GB rather than GB and Ireland.
+    const GB_BOUNDS = L.latLngBounds([49.9, -6.4], [58.7, 1.8]);
+    const map = L.map(mapEl, {
+        minZoom: 5,
+        maxZoom: 16,
+        // Room to pan to the Western Isles, Shetland and the Channel, not across Ireland.
+        maxBounds: [[48.5, -11.0], [62.0, 5.0]],
+    });
+    map.fitBounds(GB_BOUNDS, { padding: [20, 20] });
+
+    // Esri World Light Gray Canvas (no API key required).
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
+        attribution: 'Tiles &copy; <a href="https://www.esri.com/">Esri</a> &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors',
+        maxZoom: 16,
+    }).addTo(map);
+
+    // Place names sit in their own pane above the colour layers (layer added further down).
+    // The pane ignores the mouse so hover still reaches the data.
+    map.createPane("labels");
+    map.getPane("labels").style.zIndex = 650;
+    map.getPane("labels").style.pointerEvents = "none";
+
+    // ----------------------------------------------------------------- helpers
+    function escapeHtml(text) {
+        const div = document.createElement("div");
+        div.textContent = String(text);
+        return div.innerHTML;
+    }
+
+    const fmt = new Intl.NumberFormat("en-GB");
+
+    // Wraps a promise-returning loader so it runs once; a failure is forgotten, so the next
+    // call retries.
+    function once(load) {
+        let promise = null;
+        return () => promise || (promise = load().catch(err => {
+            promise = null;
+            throw err;
+        }));
+    }
+
+    function fetchJson(url, what) {
+        return fetch(url).then(r => {
+            if (!r.ok) throw new Error(`${what} failed to load (${r.status})`);
+            return r.json();
+        });
+    }
+
+    // Resolves with the image; on failure rejects, or resolves null if optional.
+    function loadImage(url, { crossOrigin = false, optional = false } = {}) {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            if (crossOrigin) img.crossOrigin = "anonymous";
+            img.onload = () => resolve(img);
+            img.onerror = () => (optional ? resolve(null) : reject(new Error(`${url} failed to load`)));
+            img.src = url;
+        });
+    }
+
+    // RGBA pixels of an image, via a reusable scratch canvas per image size.
+    const scratchContexts = new Map(); // "w x h" -> 2D context
+    function imagePixels(img) {
+        const size = `${img.width}x${img.height}`;
+        let ctx = scratchContexts.get(size);
+        if (!ctx) {
+            const canvas = document.createElement("canvas");
+            canvas.width = img.width;
+            canvas.height = img.height;
+            ctx = canvas.getContext("2d", { willReadFrequently: true });
+            scratchContexts.set(size, ctx);
+        } else {
+            ctx.clearRect(0, 0, img.width, img.height);
+        }
+        ctx.drawImage(img, 0, 0);
+        return ctx.getImageData(0, 0, img.width, img.height).data;
+    }
+
+    // Least-recently-used cache: get() refreshes an entry; set() evicts the oldest past limit,
+    // calling onEvict(key) for it.
+    class LruCache {
+        constructor(limit, onEvict = () => {}) {
+            this.limit = limit;
+            this.onEvict = onEvict;
+            this.entries = new Map();
+        }
+        get(key) {
+            if (!this.entries.has(key)) return undefined;
+            const value = this.entries.get(key);
+            this.entries.delete(key);
+            this.entries.set(key, value);
+            return value;
+        }
+        set(key, value) {
+            this.entries.delete(key);
+            this.entries.set(key, value);
+            while (this.entries.size > this.limit) this.delete(this.entries.keys().next().value);
+        }
+        has(key) {
+            return this.entries.has(key);
+        }
+        delete(key) {
+            if (this.entries.delete(key)) this.onEvict(key);
+        }
+    }
+
+    // Floating panel (hover info, legend) with show(html) and hide().
+    function panel(position, className) {
+        const control = L.control({ position });
+        control.onAdd = () => {
+            control.div = L.DomUtil.create("div", `map-panel ${className}`);
+            control.div.style.display = "none";
+            return control.div;
+        };
+        control.show = html => {
+            control.div.innerHTML = html;
+            control.div.style.display = "";
+        };
+        control.hide = () => {
+            control.div.style.display = "none";
+        };
+        return control.addTo(map);
+    }
+
+    const info = panel("topleft", "map-info");
+    const legend = panel("bottomright", "map-legend");
+    map.on("mouseout", info.hide);
+
+    // ------------------------------------------------------ population density
+    // ColorBrewer YlOrRd, 9 classes. Breaks are people per km².
+    const DENSITY_BREAKS = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
+    const DENSITY_COLOURS = ["#ffffcc", "#ffeda0", "#fed976", "#feb24c", "#fd8d3c", "#fc4e2a", "#e31a1c", "#bd0026", "#800026"];
+    const DENSITY_RGB = DENSITY_COLOURS.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+
+    function densityClass(value) {
+        let i = 0;
+        while (i < DENSITY_BREAKS.length && value >= DENSITY_BREAKS[i]) i++;
+        return i;
+    }
+
+    // Class of every 16-bit density value, for the overview levels' per-pixel lookups.
+    const DENSITY_CLASS_OF = new Uint8Array(65536);
+    for (let v = 0; v < DENSITY_CLASS_OF.length; v++) DENSITY_CLASS_OF[v] = densityClass(v);
+
+    // ---------------------------------------------------- Great Britain outline
+    // Used to limit the elevation colours and the place names to GB. The ultra-generalised
+    // boundaries cut corners on the coastline, so the mask is widened by MASK_BUFFER_M into
+    // the sea. Sea is transparent anyway, and the buffer is far smaller than the gap to
+    // Ireland, the Isle of Man or France.
+    const MASK_BUFFER_M = 1500;
+
+    // Every ring projected once to zoom-0 pixel space; scaling to any zoom is then a multiply.
+    const loadGbShapes = once(() => fetchJson(GB_OUTLINE_URL, "GB outline").then(data => {
+        const shapes = [];
+        for (const feature of data.features) {
+            const g = feature.geometry;
+            const polygons = g.type === "Polygon" ? [g.coordinates] : g.coordinates;
+            for (const polygon of polygons) {
+                const shape = { rings: [], minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+                for (const ring of polygon) {
+                    const pts = new Float64Array(ring.length * 2);
+                    ring.forEach(([lng, lat], i) => {
+                        const p = L.CRS.EPSG3857.latLngToPoint(L.latLng(lat, lng), 0);
+                        pts[i * 2] = p.x;
+                        pts[i * 2 + 1] = p.y;
+                        if (p.x < shape.minX) shape.minX = p.x;
+                        if (p.x > shape.maxX) shape.maxX = p.x;
+                        if (p.y < shape.minY) shape.minY = p.y;
+                        if (p.y > shape.maxY) shape.maxY = p.y;
+                    });
+                    shape.rings.push(pts);
+                }
+                shapes.push(shape);
+            }
+        }
+        return shapes;
+    }));
+
+    const maskCanvas = document.createElement("canvas");
+    const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
+
+    // Draws GB into a size x size pixel window whose top-left is (ox, oy) in zoom-z world
+    // pixels. Returns null if the window doesn't touch GB, otherwise the mask's RGBA pixels
+    // (alpha > 0 means "inside GB").
+    function gbMaskForWindow(shapes, z, ox, oy, size) {
+        const scale = 2 ** z;
+        // Metres per pixel at ~54°N, the middle of GB.
+        const metresPerPixel = 156543.03 * Math.cos(54 * Math.PI / 180) / scale;
+        const bufferPx = MASK_BUFFER_M / metresPerPixel;
+
+        const path = new Path2D();
+        let touches = false;
+        for (const s of shapes) {
+            if (s.maxX * scale < ox - bufferPx || s.minX * scale > ox + size + bufferPx ||
+                s.maxY * scale < oy - bufferPx || s.minY * scale > oy + size + bufferPx) continue;
+            touches = true;
+            for (const r of s.rings) {
+                path.moveTo(r[0] * scale - ox, r[1] * scale - oy);
+                for (let i = 2; i < r.length; i += 2) path.lineTo(r[i] * scale - ox, r[i + 1] * scale - oy);
+                path.closePath();
+            }
+        }
+        if (!touches) return null;
+
+        if (maskCanvas.width !== size) maskCanvas.width = maskCanvas.height = size;
+        maskCtx.clearRect(0, 0, size, size);
+        maskCtx.fillStyle = maskCtx.strokeStyle = "#000";
+        maskCtx.fill(path);
+        maskCtx.lineWidth = bufferPx * 2; // a stroke extends half its width each side
+        maskCtx.lineJoin = "round";
+        maskCtx.stroke(path);
+        return maskCtx.getImageData(0, 0, size, size).data;
+    }
+
+    // ---------------------------------------------------------------- elevation
+    // Terrain Tiles (Mapzen / AWS Open Data) in "terrarium" encoding:
+    //   height_m = R * 256 + G + B / 256 - 32768
+    // Each tile is decoded in the browser and recoloured with our own ramp.
+    const ELEVATION_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+    const ELEVATION_MAX_NATIVE_ZOOM = 15;
+    const ELEVATION_STOPS = [
+        [0, [26, 152, 80]],
+        [50, [145, 207, 96]],
+        [100, [217, 239, 139]],
+        [200, [254, 224, 139]],
+        [400, [252, 141, 89]],
+        [600, [215, 48, 39]],
+        [900, [140, 45, 4]],
+        [1345, [245, 245, 245]], // Ben Nevis
+    ];
+
+    // Lookup table: one RGB entry per metre from 0 to the top stop.
+    const ELEVATION_LUT = (() => {
+        const max = ELEVATION_STOPS[ELEVATION_STOPS.length - 1][0];
+        const lut = new Uint8ClampedArray((max + 1) * 3);
+        for (let h = 0; h <= max; h++) {
+            let s = 0;
+            while (s < ELEVATION_STOPS.length - 2 && h > ELEVATION_STOPS[s + 1][0]) s++;
+            const [h0, c0] = ELEVATION_STOPS[s];
+            const [h1, c1] = ELEVATION_STOPS[s + 1];
+            const t = (h - h0) / (h1 - h0);
+            for (let k = 0; k < 3; k++) lut[h * 3 + k] = c0[k] + (c1[k] - c0[k]) * t;
+        }
+        return lut;
+    })();
+    const ELEVATION_LUT_MAX = ELEVATION_LUT.length / 3 - 1;
+
+    const tileHeights = new Map(); // "x:y:z" -> Float32Array(TILE * TILE)
+    const tileKey = c => `${c.x}:${c.y}:${c.z}`;
+
+    function paintElevation(tile, img, mask, coords) {
+        const d = imagePixels(img); // a fresh copy, safe to recolour in place
+        const heights = new Float32Array(TILE * TILE);
+        for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+            const h = d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768;
+            if (mask[i + 3] === 0) {
+                heights[p] = NaN; // outside GB
+                d[i + 3] = 0;
+                continue;
+            }
+            heights[p] = h;
+            if (h <= 0) {
+                d[i + 3] = 0; // sea: let the base map show through
+                continue;
+            }
+            const idx = Math.min(Math.round(h), ELEVATION_LUT_MAX) * 3;
+            d[i] = ELEVATION_LUT[idx];
+            d[i + 1] = ELEVATION_LUT[idx + 1];
+            d[i + 2] = ELEVATION_LUT[idx + 2];
+            d[i + 3] = 255;
+        }
+        tile.getContext("2d").putImageData(new ImageData(d, TILE, TILE), 0, 0);
+        tileHeights.set(tileKey(coords), heights);
+    }
+
+    const ElevationLayer = L.GridLayer.extend({
+        createTile(coords, done) {
+            const tile = document.createElement("canvas");
+            tile.width = tile.height = TILE;
+            loadGbShapes()
+                .then(shapes => {
+                    const mask = gbMaskForWindow(shapes, coords.z, coords.x * TILE, coords.y * TILE, TILE);
+                    if (!mask) return done(null, tile); // outside GB: leave the tile empty, skip the download
+                    return loadImage(L.Util.template(ELEVATION_URL, coords), { crossOrigin: true }).then(img => {
+                        paintElevation(tile, img, mask, coords);
+                        done(null, tile);
+                    });
+                })
+                .catch(err => done(err, tile));
+            return tile;
+        },
+    });
+
+    const elevationLayer = new ElevationLayer({
+        maxNativeZoom: ELEVATION_MAX_NATIVE_ZOOM,
+        opacity: 0.75,
+        attribution: 'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a> (Mapzen, AWS Open Data)',
+    });
+    elevationLayer.on("tileunload", e => tileHeights.delete(tileKey(e.coords)));
+
+    function heightAt(latlng) {
+        const z = Math.min(Math.round(map.getZoom()), ELEVATION_MAX_NATIVE_ZOOM);
+        const p = map.project(latlng, z);
+        const x = Math.floor(p.x / TILE);
+        const y = Math.floor(p.y / TILE);
+        const heights = tileHeights.get(tileKey({ x, y, z }));
+        if (!heights) return null;
+        return heights[Math.floor(p.y - y * TILE) * TILE + Math.floor(p.x - x * TILE)];
+    }
+
+    function onElevationMouseMove(e) {
+        const h = heightAt(e.latlng);
+        if (h === null || Number.isNaN(h)) return info.hide();
+        info.show(h <= 0 ? "Sea level or below" : `<strong>${fmt.format(Math.round(h))} m</strong> above sea level`);
+    }
+
+    function elevationLegend() {
+        const stops = ELEVATION_STOPS.slice().reverse();
+        const gradient = stops.map(([, c], i) => `rgb(${c.join(",")}) ${(i / (stops.length - 1)) * 100}%`).join(",");
+        const labels = stops.map(([h]) => `<div>${fmt.format(h)} m</div>`).join("");
+        return `<div class="legend-title">Height above sea level</div>` +
+            `<div class="elevation-scale"><div class="elevation-bar" style="background:linear-gradient(${gradient})"></div>` +
+            `<div class="elevation-labels">${labels}</div></div>`;
+    }
+
+    // -------------------------------------- map pixels -> British National Grid
+    // Converting every pixel exactly is wasteful; convert a lattice every LATTICE_STEP pixels
+    // and interpolate between them. The error is well under a metre at the zooms where 25 m
+    // output-area cells are drawn, and a few metres fully zoomed out.
+    const LATTICE_STEP = 8;
+    const LATTICE_SIZE = TILE / LATTICE_STEP + 1;
+
+    // Easting/northing at every LATTICE_STEP pixels of a map tile.
+    function tileLattice(coords) {
+        const lattice = new Float64Array(LATTICE_SIZE * LATTICE_SIZE * 2);
+        for (let j = 0; j < LATTICE_SIZE; j++) {
+            for (let i = 0; i < LATTICE_SIZE; i++) {
+                const point = L.point(coords.x * TILE + i * LATTICE_STEP, coords.y * TILE + j * LATTICE_STEP);
+                const latlng = L.CRS.EPSG3857.pointToLatLng(point, coords.z);
+                const [e, n] = OSGB.fromLatLng(latlng.lat, latlng.lng);
+                const k = (j * LATTICE_SIZE + i) * 2;
+                lattice[k] = e;
+                lattice[k + 1] = n;
+            }
+        }
+        return lattice;
+    }
+
+    // ------------------------------------------- population: census output areas
+    // Output Areas, the smallest areas the census publishes counts for, rasterised at build
+    // time onto British National Grid rasters and split into square blocks. Only the blocks on
+    // screen are downloaded.
+    //
+    // The build's index.json lists the levels, each used from its min_zoom up to the next:
+    //   kind "areas" (detail): pixels are area numbers (R,G = 16-bit, 1-based, 0 = none), with
+    //     a JSON per block of those areas' codes, densities and populations.
+    //   kind "density" (overviews): pixels hold the density of the output area at each cell's
+    //     centre, i.e. what the detail level would show there. Zoomed out, output areas are
+    //     smaller than a screen pixel, so this saves loading every detail block.
+    // It also names the census each area code prefix (E, W, S) comes from.
+    const OA_ATTRIBUTION = "Population: ONS Census (England &amp; Wales), NRS Scotland&rsquo;s Census &middot; Output area boundaries: ONS, NRS &middot; Contains OS data &copy; Crown copyright and database right";
+
+    // Decoded blocks kept per level, enough for a screen or two at that level's zooms.
+    // Detail blocks are ~2 MB each decoded; overview blocks ~0.5 MB.
+    const OA_CACHE_LIMIT = { areas: 32, density: 64 };
+
+    // The manifest, with levels most detailed first and each level's zoom range filled in.
+    // Each level gets a block cache: "bx_by" -> Promise<block>, and "bx_by" -> block once
+    // loaded (for hover's synchronous lookups).
+    const loadOaManifest = once(() => fetchJson(OUTPUT_AREAS_URL, "Population data").then(manifest => {
+        const sorted = manifest.levels.slice().sort((a, b) => b.min_zoom - a.min_zoom);
+        const levels = sorted.map((level, i) => {
+            const loaded = new Map();
+            return {
+                ...level,
+                maxZoom: i === 0 ? map.getMaxZoom() : sorted[i - 1].min_zoom - 1,
+                available: new Set(level.blocks),
+                base: new URL(`${level.folder}/`, OUTPUT_AREAS_URL),
+                loaded,
+                cache: new LruCache(OA_CACHE_LIMIT[level.kind] || 32, key => loaded.delete(key)),
+            };
+        });
+        return { ...manifest, levels };
+    }));
+    let oaManifest = null; // set once loaded, for hover and the legend
+
+    function loadOaBlock(level, key) {
+        const cached = level.cache.get(key);
+        if (cached) return cached;
+        const metaPromise = level.kind === "areas"
+            ? fetchJson(new URL(`${key}.json`, level.base), `Output area block ${key}`)
+            : Promise.resolve(null);
+        const promise = Promise.all([metaPromise, loadImage(new URL(`${key}.png`, level.base).href)]).then(([meta, img]) => {
+            const d = imagePixels(img);
+            const values = new Uint16Array(img.width * img.height);
+            for (let i = 0, p = 0; p < values.length; i += 4, p++) values[p] = (d[i] << 8) | d[i + 1];
+            let classes = null;
+            if (meta) {
+                // Density class per area number; 0 = no area.
+                classes = new Int8Array(meta.codes.length + 1).fill(-1);
+                meta.density.forEach((v, i) => { classes[i + 1] = densityClass(v); });
+            }
+            const block = { key, size: img.width, values, classes, meta };
+            if (level.cache.has(key)) level.loaded.set(key, block);
+            return block;
+        }).catch(err => {
+            level.cache.delete(key);
+            throw err;
+        });
+        level.cache.set(key, promise);
+        return promise;
+    }
+
+    // Pixel value of a block at an easting/northing inside it (0 = none).
+    function blockValue(level, block, bx, by, e, n) {
+        const col = Math.floor((e - bx * level.block_size) / level.cell_size);
+        const row = Math.floor(((by + 1) * level.block_size - n) / level.cell_size);
+        if (col < 0 || row < 0 || col >= block.size || row >= block.size) return 0;
+        return block.values[row * block.size + col];
+    }
+
+    // Paints one tile from the given blocks ("bx_by" -> block), interpolating the lattice.
+    function paintOaTile(tile, lattice, level, blocks) {
+        const bs = level.block_size;
+        const ctx = tile.getContext("2d");
+        const out = ctx.createImageData(TILE, TILE);
+        const d = out.data;
+        let lastBx = NaN, lastBy = NaN, block = null;
+        let any = false;
+        for (let py = 0; py < TILE; py++) {
+            const bj = Math.min(Math.floor(py / LATTICE_STEP), LATTICE_SIZE - 2);
+            const ty = (py + 0.5 - bj * LATTICE_STEP) / LATTICE_STEP;
+            for (let px = 0; px < TILE; px++) {
+                const bi = Math.min(Math.floor(px / LATTICE_STEP), LATTICE_SIZE - 2);
+                const tx = (px + 0.5 - bi * LATTICE_STEP) / LATTICE_STEP;
+                const k00 = (bj * LATTICE_SIZE + bi) * 2;
+                const k10 = k00 + 2;
+                const k01 = k00 + LATTICE_SIZE * 2;
+                const k11 = k01 + 2;
+                const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+                const e = lattice[k00] * w00 + lattice[k10] * w10 + lattice[k01] * w01 + lattice[k11] * w11;
+                const n = lattice[k00 + 1] * w00 + lattice[k10 + 1] * w10 + lattice[k01 + 1] * w01 + lattice[k11 + 1] * w11;
+
+                const bx = Math.floor(e / bs), by = Math.floor(n / bs);
+                if (bx !== lastBx || by !== lastBy) { // nearly every pixel stays in the same block
+                    lastBx = bx;
+                    lastBy = by;
+                    block = blocks.get(`${bx}_${by}`) || null;
+                }
+                if (!block) continue;
+                const value = blockValue(level, block, bx, by, e, n);
+                if (!value) continue;
+                const c = block.classes ? block.classes[value] : DENSITY_CLASS_OF[value];
+                if (c < 0) continue;
+                const rgb = DENSITY_RGB[c];
+                const o = (py * TILE + px) * 4;
+                d[o] = rgb[0];
+                d[o + 1] = rgb[1];
+                d[o + 2] = rgb[2];
+                d[o + 3] = 255;
+                any = true;
+            }
+        }
+        if (any) ctx.putImageData(out, 0, 0);
+    }
+
+    const OutputAreaLayer = L.GridLayer.extend({
+        createTile(coords, done) {
+            const tile = document.createElement("canvas");
+            tile.width = tile.height = TILE;
+            const level = this.options.level;
+            const lattice = tileLattice(coords);
+            // Which blocks does this tile touch?
+            let minE = Infinity, minN = Infinity, maxE = -Infinity, maxN = -Infinity;
+            for (let k = 0; k < lattice.length; k += 2) {
+                minE = Math.min(minE, lattice[k]); maxE = Math.max(maxE, lattice[k]);
+                minN = Math.min(minN, lattice[k + 1]); maxN = Math.max(maxN, lattice[k + 1]);
+            }
+            const bs = level.block_size;
+            const keys = [];
+            for (let bx = Math.floor(minE / bs); bx <= Math.floor(maxE / bs); bx++) {
+                for (let by = Math.floor(minN / bs); by <= Math.floor(maxN / bs); by++) {
+                    const key = `${bx}_${by}`;
+                    if (level.available.has(key)) keys.push(key);
+                }
+            }
+            Promise.all(keys.map(key => loadOaBlock(level, key)))
+                .then(list => {
+                    paintOaTile(tile, lattice, level, new Map(list.map(b => [b.key, b])));
+                    done(null, tile);
+                })
+                .catch(err => done(err, tile));
+            return tile;
+        },
+    });
+
+    // One layer per level, made once the manifest has loaded.
+    const loadOaLayers = once(() => loadOaManifest().then(manifest => {
+        oaManifest = manifest;
+        return manifest.levels.map(level => new OutputAreaLayer({
+            level,
+            minZoom: level.min_zoom,
+            maxZoom: level.maxZoom,
+            opacity: 0.8,
+            attribution: OA_ATTRIBUTION,
+        }));
+    }));
+
+    function onOutputAreaMouseMove(e) {
+        if (!oaManifest) return;
+        const zoom = map.getZoom();
+        const level = oaManifest.levels.find(l => zoom >= l.min_zoom && zoom <= l.maxZoom);
+        if (!level) return info.hide();
+        const [easting, northing] = OSGB.fromLatLng(e.latlng.lat, e.latlng.lng);
+        const bx = Math.floor(easting / level.block_size), by = Math.floor(northing / level.block_size);
+        const block = level.loaded.get(`${bx}_${by}`);
+        const value = block ? blockValue(level, block, bx, by, easting, northing) : 0;
+        if (!value) return info.hide();
+        if (!block.meta) {
+            info.show(
+                `<strong>${fmt.format(value)} people/km²</strong><br>` +
+                `<span class="text-muted">Zoom in for output area details</span>`
+            );
+            return;
+        }
+        const i = value - 1;
+        const code = block.meta.codes[i];
+        const census = oaManifest.census[code[0]];
+        info.show(
+            `<strong>${fmt.format(Math.round(block.meta.density[i]))} people/km²</strong><br>` +
+            `${fmt.format(block.meta.population[i])} people<br>` +
+            `<span class="text-muted">Output area ${escapeHtml(code)}${census ? ` &middot; ${escapeHtml(census.name)}` : ""}</span>`
+        );
+    }
+
+    function densityLegend() {
+        const rows = DENSITY_COLOURS.map((colour, i) => {
+            const lo = i === 0 ? null : DENSITY_BREAKS[i - 1];
+            const hi = DENSITY_BREAKS[i];
+            const label = lo === null ? `under ${fmt.format(hi)}`
+                : hi === undefined ? `${fmt.format(lo)}+`
+                : `${fmt.format(lo)}–${fmt.format(hi)}`;
+            return `<div><span class="swatch" style="background:${colour}"></span>${label}</div>`;
+        }).reverse().join("");
+        let subtitle = "Census output areas";
+        let note = "";
+        if (oaManifest) {
+            const years = [...new Set(Object.values(oaManifest.census).map(c => c.year))].sort();
+            subtitle += `, ${years.join("/")}`;
+            if (map.getZoom() < oaManifest.levels[0].min_zoom) {
+                note = `<div class="legend-note">Zoom in for individual output areas</div>`;
+            }
+        }
+        return `<div class="legend-title">People per km²</div>` +
+            `<div class="legend-subtitle">${subtitle}</div>${rows}${note}`;
+    }
+
+    // ------------------------------------------------------------- place names
+    // Esri's labels-only layer, which ranks places by importance: big cities show zoomed out,
+    // towns and districts appear as you zoom in. Only names in Great Britain are kept.
+    //
+    // The labels are images, so a plain coastline cut would slice coastal names like
+    // "Liverpool" in half. Instead each tile is assembled with its eight neighbours (so names
+    // that cross tile edges are seen whole), the label pixels are grouped into names, and a
+    // name is kept only if a good share of it lies over GB. Names over Ireland, the Isle of
+    // Man or the Continent are dropped whole.
+    const LABELS_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}";
+    const LABEL_KEEP_SHARE = 0.25; // keep a name if at least this share of its pixels is over GB
+    const LABEL_GAP_PX = 3;        // pixels this close belong to the same name
+    const LABEL_WINDOW = TILE * 3;
+    // url -> Promise<Image|null>. Neighbouring tiles share most of their 3 x 3 images, so
+    // a few screens' worth is plenty.
+    const labelImages = new LruCache(80);
+
+    function loadLabelImage(z, x, y) {
+        const url = L.Util.template(LABELS_URL, { z, x, y });
+        let promise = labelImages.get(url);
+        if (!promise) {
+            promise = loadImage(url, { crossOrigin: true, optional: true }); // null: no labels there
+            labelImages.set(url, promise);
+        }
+        return promise;
+    }
+
+    const labelCanvas = document.createElement("canvas");
+    labelCanvas.width = labelCanvas.height = LABEL_WINDOW;
+    const labelCtx = labelCanvas.getContext("2d", { willReadFrequently: true });
+    const labelComponent = new Int32Array(LABEL_WINDOW * LABEL_WINDOW);
+
+    function drawGbLabels(tile, images, mask) {
+        const W = LABEL_WINDOW;
+        const ctx = tile.getContext("2d");
+
+        // Window entirely over GB (most inland tiles): every name is kept, so just draw the
+        // middle tile.
+        let allInside = true;
+        for (let i = 3; i < mask.length; i += 4) {
+            if (mask[i] === 0) { allInside = false; break; }
+        }
+        if (allInside) {
+            if (images[4]) ctx.drawImage(images[4], 0, 0);
+            return;
+        }
+
+        labelCtx.clearRect(0, 0, W, W);
+        images.forEach((img, i) => {
+            if (img) labelCtx.drawImage(img, (i % 3) * TILE, Math.floor(i / 3) * TILE);
+        });
+        const src = labelCtx.getImageData(0, 0, W, W).data;
+
+        // Group label pixels into names (flood fill, bridging gaps up to LABEL_GAP_PX). Only
+        // names reaching the middle tile are drawn, so only seed from there.
+        const component = labelComponent.fill(-1);
+        const keep = [];
+        const stack = [];
+        for (let sy = TILE; sy < 2 * TILE; sy++) {
+            for (let sx = TILE; sx < 2 * TILE; sx++) {
+                const start = sy * W + sx;
+                if (src[start * 4 + 3] === 0 || component[start] !== -1) continue;
+                const id = keep.length;
+                let total = 0, inside = 0;
+                component[start] = id;
+                stack.push(start);
+                while (stack.length) {
+                    const p = stack.pop();
+                    total++;
+                    if (mask[p * 4 + 3] > 0) inside++;
+                    const px = p % W, py = (p - px) / W;
+                    for (let dy = -LABEL_GAP_PX; dy <= LABEL_GAP_PX; dy++) {
+                        const y = py + dy;
+                        if (y < 0 || y >= W) continue;
+                        for (let dx = -LABEL_GAP_PX; dx <= LABEL_GAP_PX; dx++) {
+                            const x = px + dx;
+                            if (x < 0 || x >= W) continue;
+                            const q = y * W + x;
+                            if (component[q] === -1 && src[q * 4 + 3] !== 0) {
+                                component[q] = id;
+                                stack.push(q);
+                            }
+                        }
+                    }
+                }
+                keep.push(inside / total >= LABEL_KEEP_SHARE);
+            }
+        }
+
+        // Copy the kept names in the middle tile.
+        const out = ctx.createImageData(TILE, TILE);
+        const d = out.data;
+        let any = false;
+        for (let y = 0; y < TILE; y++) {
+            for (let x = 0; x < TILE; x++) {
+                const p = (y + TILE) * W + (x + TILE);
+                if (component[p] === -1 || !keep[component[p]]) continue;
+                const o = (y * TILE + x) * 4;
+                d[o] = src[p * 4];
+                d[o + 1] = src[p * 4 + 1];
+                d[o + 2] = src[p * 4 + 2];
+                d[o + 3] = src[p * 4 + 3];
+                any = true;
+            }
+        }
+        if (any) ctx.putImageData(out, 0, 0);
+    }
+
+    const GbLabelsLayer = L.GridLayer.extend({
+        createTile(coords, done) {
+            const tile = document.createElement("canvas");
+            tile.width = tile.height = TILE;
+            loadGbShapes()
+                .then(shapes => {
+                    const mask = gbMaskForWindow(shapes, coords.z, (coords.x - 1) * TILE, (coords.y - 1) * TILE, LABEL_WINDOW);
+                    if (!mask) return done(null, tile); // nowhere near GB: nothing to download
+                    const loads = [];
+                    for (let dy = -1; dy <= 1; dy++) {
+                        for (let dx = -1; dx <= 1; dx++) loads.push(loadLabelImage(coords.z, coords.x + dx, coords.y + dy));
+                    }
+                    return Promise.all(loads).then(images => {
+                        drawGbLabels(tile, images, mask);
+                        done(null, tile);
+                    });
+                })
+                .catch(err => done(err, tile));
+            return tile;
+        },
+    });
+
+    new GbLabelsLayer({ pane: "labels", maxZoom: 16 }).addTo(map);
+
+    // ------------------------------------------------------------------- modes
+    // Each colouring: its label in the picker, how to show and hide it, its hover readout and
+    // its legend.
+    const MODES = {
+        none: {
+            label: "None",
+            show() {},
+            hide() {},
+        },
+        density: {
+            label: "Population density",
+            show() {
+                loadOaLayers()
+                    .then(layers => {
+                        if (currentMode !== "density") return; // switched away while loading
+                        layers.forEach(layer => layer.addTo(map));
+                        renderLegend(); // now with the census years and the detail zoom
+                    })
+                    .catch(err => {
+                        console.error(err);
+                        if (currentMode === "density") info.show("Couldn't load the population data.");
+                    });
+            },
+            hide() {
+                loadOaLayers().then(layers => layers.forEach(layer => map.removeLayer(layer)), () => {});
+            },
+            onMouseMove: onOutputAreaMouseMove,
+            legend: densityLegend,
+        },
+        elevation: {
+            label: "Height above sea level",
+            show() { elevationLayer.addTo(map); },
+            hide() { map.removeLayer(elevationLayer); },
+            onMouseMove: onElevationMouseMove,
+            legend: elevationLegend,
+        },
+    };
+
+    let currentMode = "none";
+
+    function renderLegend() {
+        const mode = MODES[currentMode];
+        if (mode.legend) legend.show(mode.legend());
+        else legend.hide();
+    }
+
+    const picker = L.control({ position: "topright" });
+    picker.onAdd = function () {
+        const div = L.DomUtil.create("div", "map-panel map-picker");
+        div.innerHTML = `<div class="legend-title">Colour map by</div>` + Object.entries(MODES).map(([name, mode]) => `
+            <div class="form-check">
+                <input class="form-check-input" type="radio" name="map-colouring" id="map-colouring-${name}" value="${name}">
+                <label class="form-check-label" for="map-colouring-${name}">${mode.label}</label>
+            </div>`).join("");
+        L.DomEvent.disableClickPropagation(div);
+        L.DomEvent.disableScrollPropagation(div);
+        div.addEventListener("change", e => setMode(e.target.value));
+        return div;
+    };
+    picker.addTo(map);
+
+    function setMode(name) {
+        if (!Object.hasOwn(MODES, name)) name = "none";
+        const previous = MODES[currentMode];
+        previous.hide();
+        if (previous.onMouseMove) map.off("mousemove", previous.onMouseMove);
+
+        currentMode = name;
+        const mode = MODES[name];
+        try { localStorage.setItem(STORAGE_KEY, name); } catch (e) { /* storage unavailable */ }
+        history.replaceState(null, "", name === "none" ? location.pathname + location.search : `#${name}`);
+        document.getElementById(`map-colouring-${name}`).checked = true;
+
+        info.hide();
+        mode.show();
+        if (mode.onMouseMove) map.on("mousemove", mode.onMouseMove);
+        renderLegend();
+    }
+
+    map.on("zoomend", renderLegend);
+
+    // Follow edits to the #mode part of the URL (e.g. a pasted link while the page is open).
+    window.addEventListener("hashchange", () => {
+        const name = location.hash.slice(1) || "none";
+        if (name !== currentMode) setMode(name);
+    });
+
+    // A link like /#density or /#elevation wins over the remembered choice.
+    let saved = location.hash.slice(1);
+    if (!saved) {
+        try { saved = localStorage.getItem(STORAGE_KEY) || "none"; } catch (e) { /* storage unavailable */ }
+    }
+    setMode(saved);
+})();

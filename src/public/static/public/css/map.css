@@ -1,0 +1,45 @@
+html, body { height: 100%; margin: 0; }
+#map { height: 100vh; width: 100%; }
+
+/* Floating panels: colour picker, hover info, legend */
+.map-panel {
+    background: rgba(255, 255, 255, 0.95);
+    border-radius: 6px;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3);
+    padding: 8px 10px;
+    font-size: 13px;
+    line-height: 1.4;
+}
+.map-panel .legend-title { font-weight: 600; margin-bottom: 4px; }
+.map-panel .legend-subtitle { color: #666; font-size: 12px; margin: -4px 0 4px; }
+.map-panel .legend-note { color: #666; font-size: 12px; margin-top: 4px; }
+.map-info { min-width: 160px; }
+
+/* Thin white border around place names so they stay readable over the darkest colours.
+   The labels are image tiles, so CSS borders/text-stroke can't reach the letters; four
+   unblurred 1px shadows, one in each direction, trace a crisp 1px outline instead. */
+.leaflet-labels-pane {
+    filter:
+        drop-shadow(1px 0 0 #fff)
+        drop-shadow(-1px 0 0 #fff)
+        drop-shadow(0 1px 0 #fff)
+        drop-shadow(0 -1px 0 #fff);
+}
+
+/* Legend */
+.map-legend .swatch {
+    display: inline-block;
+    width: 16px;
+    height: 12px;
+    margin-right: 6px;
+    vertical-align: -1px;
+    border: 1px solid rgba(0, 0, 0, 0.15);
+}
+.elevation-scale { display: flex; gap: 6px; height: 160px; margin: 12px 0 8px; }
+.elevation-bar { width: 16px; border: 1px solid rgba(0, 0, 0, 0.15); }
+.elevation-labels {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    margin: -0.6em 0;
+}

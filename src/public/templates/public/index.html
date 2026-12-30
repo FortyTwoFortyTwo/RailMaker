@@ -1,9 +1,22 @@
 {% extends "base.html" %}
-{% load i18n %}
+{% load i18n static %}
 
 {% block title %}{% translate "Home" %}{% endblock %}
 {% block description %}{% translate "RailMaker" %}{% endblock %}
 
+{% block head %}
+    <!-- Leaflet -->
+    <link rel="stylesheet" href="{% static "leaflet/leaflet.css" %}">
+    <script src="{% static "leaflet/leaflet.js" %}"></script>
+
+    <!-- Map -->
+    <link rel="stylesheet" href="{% static "public/css/map.css" %}">
+{% endblock %}
+
 {% block content %}
-    <h1>RailMaker</h1>
+    <div id="map"
+         data-gb-outline-url="{% static "public/data/gb_outline.geojson" %}"
+         data-output-areas-url="{% static "public/data/oa/index.json" %}"></div>
+    <script src="{% static "public/js/osgb.js" %}"></script>
+    <script src="{% static "public/js/map.js" %}"></script>
 {% endblock %}
