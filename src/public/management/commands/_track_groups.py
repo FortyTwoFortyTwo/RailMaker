@@ -6,7 +6,8 @@ the number of tracks, the line speed or a cut category (electrification) changes
 
 How:
   1. Running lines (not sidings or yards) are grouped by route: by Engineer's Line Reference
-     (ELR, OSM ref) where tagged, else by name, else by area. Only tracks in one group are
+     (ELR, OSM ref) where tagged, else by name, else by area. A track without an ELR that
+     runs beside tracks with one (a loop mapped without its ref) joins their group. Only tracks in one group are
      ever merged, so two different routes running side by side stay separate.
   2. Each track is resampled every SAMPLE_M. At each sample a line is drawn across the
      route, REACH_M either side, and the tracks of the group it crosses running the same way
@@ -59,11 +60,13 @@ def metres_per_degree(lat):
     return 111320.0 * math.cos(math.radians(lat)), 110540.0
 
 
-def group_key(props, coords):
-    """Which route a running line belongs to, for grouping its tracks."""
+def group_key(props, coords, adopted=None):
+    """Which route a running line belongs to, for grouping its tracks. adopted: an ELR for a
+    track without one, from the tagged tracks it runs beside (see adopted_elrs)."""
     kind = props.get("kind")
-    if props.get("elr"):
-        return (kind, "elr", props["elr"])
+    elr = props.get("elr") or adopted
+    if elr:
+        return (kind, "elr", elr)
     if props.get("name"):
         return (kind, "name", props["name"])
     lon, lat = coords[0]
@@ -92,6 +95,73 @@ class _Grid:
                     if item not in seen:
                         seen.add(item)
                         yield item
+
+
+def adopted_elrs(running):
+    """{way id: ELR} for running lines without an ELR that run beside tracks with one: a loop
+    or an extra running line mapped without its ref is still one of that route's tracks.
+
+    A track adopts the ELR of the nearest tagged track (of its kind, and its name if both are
+    named) within GAP_M and running the same way, at most of its points every SAMPLE_M.
+    """
+    untagged = [(props, coords) for props, coords in running if not props.get("elr")]
+    if not untagged:
+        return {}
+
+    def project(coords):
+        # x = lon * cos(lat): one projection for all of GB, true enough over GAP_M
+        return [(lon * metres_per_degree(lat)[0], lat * 110540.0) for lon, lat in coords]
+
+    # Only tagged tracks near an untagged one are indexed.
+    coarse = 1000.0
+    wanted = set()
+    for _, coords in untagged:
+        for x, y in project(coords):
+            wanted.add((math.floor(x / coarse), math.floor(y / coarse)))
+    tagged = []  # props of the tagged tracks indexed, by position (the grid holds positions)
+    grid = _Grid()
+    for props, coords in running:
+        if not props.get("elr"):
+            continue
+        pts = project(coords)
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            minx, miny, maxx, maxy = min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)
+            if any((gx, gy) in wanted
+                   for gx in range(math.floor(minx / coarse), math.floor(maxx / coarse) + 1)
+                   for gy in range(math.floor(miny / coarse), math.floor(maxy / coarse) + 1)):
+                if not tagged or tagged[-1] is not props:
+                    tagged.append(props)
+                grid.add((len(tagged) - 1, ax, ay, bx, by), minx, miny, maxx, maxy)
+
+    adopted = {}
+    for props, coords in untagged:
+        pts = _resample(project(coords), SAMPLE_M)
+        if len(pts) < 2:
+            continue
+        found = Counter()
+        for i, (px, py) in enumerate(pts):
+            (sx, sy), (tx, ty) = pts[max(i - 1, 0)], pts[min(i + 1, len(pts) - 1)]
+            length = math.hypot(tx - sx, ty - sy) or 1.0
+            best = None
+            for t, ax, ay, bx, by in grid.near(px - GAP_M, py - GAP_M, px + GAP_M, py + GAP_M):
+                other = tagged[t]
+                if other.get("kind") != props.get("kind"):
+                    continue
+                if props.get("name") and other.get("name") and other["name"] != props["name"]:
+                    continue
+                seg_len = math.hypot(bx - ax, by - ay)
+                if seg_len == 0 or abs((bx - ax) * (tx - sx) + (by - ay) * (ty - sy)) / (seg_len * length) < _PARALLEL_COS:
+                    continue
+                d = point_segment(px, py, ax, ay, bx, by)[0]
+                if d <= GAP_M and (best is None or d < best[0]):
+                    best = (d, other["elr"])
+            if best:
+                found[best[1]] += 1
+        if found:
+            elr, n = found.most_common(1)[0]
+            if n * 2 >= len(pts):
+                adopted[props.get("id")] = elr
+    return adopted
 
 
 def _resample(pts, step):
@@ -344,10 +414,11 @@ def group_tracks(railways, log=None):
     between worker processes (see parallel_map). The results come back in the routes' order,
     so they're the same either way.
     """
+    running = [(props, coords) for props, coords in railways if "service" not in props]
+    adopted = adopted_elrs(running)
     groups = defaultdict(list)
-    for props, coords in railways:
-        if "service" not in props:
-            groups[group_key(props, coords)].append((props, coords))
+    for props, coords in running:
+        groups[group_key(props, coords, adopted.get(props.get("id")))].append((props, coords))
     pairs = Counter()
     measured_counts = defaultdict(Counter)
     sections = []
@@ -364,6 +435,7 @@ def group_tracks(railways, log=None):
             props["route_tracks"] = counts.most_common(1)[0][0]
             filled += 1
     if log:
+        log(f"  {len(adopted):,} tracks without an ELR grouped with the tracks they run beside")
         log(f"  {filled:,} tracks without a tagged route count given their sections'")
     return sections, pairs
 

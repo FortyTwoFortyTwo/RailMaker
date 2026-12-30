@@ -387,6 +387,22 @@ class TrackGroupingTests(SimpleTestCase):
         ])
         self.assertEqual(sorted(p["tracks"] for p in props), [1, 1])
 
+    def test_loop_without_an_elr_counts_with_the_tracks_beside_it(self):
+        props, _, _ = self._group([
+            self._track(1, [(0, 0), (4000, 0)], name="Test Line"),
+            self._track(2, [(0, 4), (4000, 4)], name="Test Line"),
+            self._track(3, [(1400, 4), (1500, 9), (2500, 9), (2600, 4)], name="Test Line", elr=None),
+        ])
+        self.assertEqual(sorted(p["tracks"] for p in props), [2, 2, 3])
+        self.assertIn(3, next(p for p in props if p["tracks"] == 3)["ways"])
+
+    def test_track_without_an_elr_beside_a_differently_named_route_stays_apart(self):
+        props, _, _ = self._group([
+            self._track(1, [(0, 0), (3000, 0)], name="Test Line"),
+            self._track(2, [(0, 4), (3000, 4)], name="Other Line", elr=None),
+        ])
+        self.assertEqual(sorted(p["tracks"] for p in props), [1, 1])
+
     def test_speeds_and_electrification_across_the_tracks(self):
         props, _, _ = self._group([
             self._track(1, [(0, 0), (3000, 0)], mph=125),
