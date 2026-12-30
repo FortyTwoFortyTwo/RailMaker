@@ -9,6 +9,13 @@
     <link rel="stylesheet" href="{% static "leaflet/leaflet.css" %}">
     <script src="{% static "leaflet/leaflet.js" %}"></script>
 
+    <!-- MapLibre GL draws the vector base map inside Leaflet. Its style is fetched by map.js;
+         preloading it lets the download run while the scripts load. -->
+    <link rel="preload" href="https://basemaps.arcgis.com/arcgis/rest/services/World_Basemap_v2/VectorTileServer/resources/styles/root.json" as="fetch" crossorigin>
+    <link rel="stylesheet" href="{% static "maplibre/maplibre-gl.css" %}">
+    <script src="{% static "maplibre/maplibre-gl.js" %}"></script>
+    <script src="{% static "maplibre-gl-leaflet/leaflet-maplibre-gl.js" %}"></script>
+
     <!-- Map -->
     <link rel="stylesheet" href="{% static "public/css/map.css" %}">
 {% endblock %}

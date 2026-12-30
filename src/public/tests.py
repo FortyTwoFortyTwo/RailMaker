@@ -21,6 +21,8 @@ class PageTests(TestCase):
         response = self.client.get(reverse("public:index"))
         self.assertContains(response, 'id="map"')
         self.assertContains(response, "leaflet/leaflet.js")
+        self.assertContains(response, "maplibre/maplibre-gl.js")
+        self.assertContains(response, "maplibre-gl-leaflet/leaflet-maplibre-gl.js")
         self.assertContains(response, "public/js/map.js")
         self.assertContains(response, "public/css/map.css")
         self.assertContains(response, "public/js/osgb.js")
@@ -28,7 +30,9 @@ class PageTests(TestCase):
         self.assertContains(response, "public/data/oa/index.json")
 
     def test_map_code_files_exist(self):
-        for path in ("leaflet/leaflet.js", "public/js/map.js", "public/css/map.css", "public/js/osgb.js"):
+        for path in ("leaflet/leaflet.js", "maplibre/maplibre-gl.js", "maplibre/maplibre-gl.css",
+                     "maplibre-gl-leaflet/leaflet-maplibre-gl.js",
+                     "public/js/map.js", "public/css/map.css", "public/js/osgb.js"):
             with self.subTest(path=path):
                 self.assertIsNotNone(finders.find(path))
 

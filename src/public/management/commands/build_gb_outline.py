@@ -1,6 +1,6 @@
 """Build the outline of Great Britain (England, Scotland, Wales) used by the map.
 
-The map uses it to limit the elevation colours and the place-name labels to GB.
+The map uses it to limit the elevation colours to GB.
 
 Source: the newest "Countries (<month> YYYY) Boundaries UK BUC" (ultra generalised, clipped
 to the coastline) on the ONS Open Geography Portal, whatever its month. Open Government Licence.

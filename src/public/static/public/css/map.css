@@ -15,16 +15,9 @@ html, body { height: 100%; margin: 0; }
 .map-panel .legend-note { color: #666; font-size: 12px; margin-top: 4px; }
 .map-info { min-width: 160px; }
 
-/* Thin white border around place names so they stay readable over the darkest colours.
-   The labels are image tiles, so CSS borders/text-stroke can't reach the letters; four
-   unblurred 1px shadows, one in each direction, trace a crisp 1px outline instead. */
-.leaflet-labels-pane {
-    filter:
-        drop-shadow(1px 0 0 #fff)
-        drop-shadow(-1px 0 0 #fff)
-        drop-shadow(0 1px 0 #fff)
-        drop-shadow(0 -1px 0 #fff);
-}
+/* The base map is two MapLibre maps stacked in one pane. MapLibre's own CSS makes each
+   container position: relative, which would lay the second one out below the first. */
+.leaflet-gl-layer { position: absolute; top: 0; left: 0; }
 
 /* Legend */
 .map-legend .swatch {

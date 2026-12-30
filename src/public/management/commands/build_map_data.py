@@ -1,7 +1,7 @@
 """Build all the data files the home page map needs, from the latest published sources.
 
 Runs, in order:
-    build_gb_outline     GB outline, for limiting elevation colours and place names to GB
+    build_gb_outline     GB outline, for limiting elevation colours to GB
     build_output_areas   census output area population density blocks
 
 The output goes to public/static/public/data/, which is generated and not kept in git.

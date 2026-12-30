@@ -19,17 +19,143 @@
     });
     map.fitBounds(GB_BOUNDS, { padding: [20, 20] });
 
-    // Esri World Light Gray Canvas (no API key required).
-    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
-        attribution: 'Tiles &copy; <a href="https://www.esri.com/">Esri</a> &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors',
-        maxZoom: 16,
-    }).addTo(map);
+    // Esri World Street Map as vector tiles (no API key required), drawn by MapLibre. Vector
+    // tiles let us drop label types one by one, which the image tiles can't.
+    const ESRI_VECTOR_URL = "https://basemaps.arcgis.com/arcgis/rest/services/World_Basemap_v2/VectorTileServer";
+    const ESRI_ATTRIBUTION = 'Map &copy; <a href="https://www.esri.com/">Esri</a> &mdash; Esri, TomTom, Garmin, FAO, NOAA, USGS, &copy; OpenStreetMap contributors';
+    // Label groups to keep, by the first part of the style's layer id. Everything else (road
+    // names and numbers, shops, parks, rivers and other small print) is hidden.
+    // Sea names are left out too: they'd straddle the edge of the GB zone below.
+    const KEEP_LABELS = new Set([
+        "Admin0 point", "Admin1 area", "Admin2 area",
+        "City small scale", "City large scale", "Neighborhood",
+    ]);
 
-    // Place names sit in their own pane above the colour layers (layer added further down).
-    // The pane ignores the mouse so hover still reaches the data.
-    map.createPane("labels");
-    map.getPane("labels").style.zIndex = 650;
-    map.getPane("labels").style.pointerEvents = "none";
+    // Outside Great Britain the base map shows only land, water and urban areas. It's drawn
+    // twice: a plain "ground" map everywhere, and the full street map on top, clipped on
+    // screen to this zone. (Clipping per feature doesn't work: Esri merges every road of one
+    // kind in a tile into a single shape, so a tile reaching past the zone would lose them all.)
+    // The zone runs through open sea, at least 5 km off the GB coast (St Kilda and Shetland
+    // included) and 9 km off Ireland, Northern Ireland, the Isle of Man, the Channel Islands
+    // and the Continent. Longitude, latitude. (Not the generated GB outline: that follows the
+    // coast, which would cut piers and coastal roads, and is far too detailed to clip with.)
+    const GB_ZONE = [
+        [-0.4, 61.1], [0.3, 60.3], [-0.9, 57.6], [2.4, 52.8], [2.0, 51.55], [1.45, 51.0],
+        [1.05, 50.7], [-1.3, 50.2], [-2.5, 50.1], [-3.5, 49.95], [-5.0, 49.75], [-6.4, 49.7],
+        [-6.8, 50.0], [-6.0, 51.3], [-5.7, 52.1], [-5.2, 53.0], [-4.9, 53.6], [-4.0, 53.9],
+        [-3.9, 54.35], [-4.3, 54.6], [-4.9, 54.55], [-5.3, 54.65], [-5.45, 55.0],
+        [-5.85, 55.2], [-6.35, 55.52], [-7.0, 55.5], [-7.8, 55.7], [-8.0, 56.5], [-9.0, 57.5],
+        [-8.0, 58.8], [-6.5, 59.4], [-2.6, 60.2], [-1.4, 61.0],
+    ];
+    // West, south, east, north: the street map never fetches tiles outside this box.
+    const GB_ZONE_BOUNDS = [
+        Math.min(...GB_ZONE.map(p => p[0])), Math.min(...GB_ZONE.map(p => p[1])),
+        Math.max(...GB_ZONE.map(p => p[0])), Math.max(...GB_ZONE.map(p => p[1])),
+    ];
+    // Labels are single points, so they can also be filtered by the zone (roads can't, see
+    // above). That drops outside names whole rather than slicing those near the edge.
+    const WITHIN_GB = ["within", { type: "Polygon", coordinates: [[...GB_ZONE, GB_ZONE[0]]] }];
+
+    // Esri's style uses the old filter syntax, which can't be combined with "within", so its
+    // filters are rewritten as expressions. It only uses these operators.
+    function filterExpression(f) {
+        const [op, key, ...values] = f;
+        switch (op) {
+            case "all": return ["all", ...f.slice(1).map(filterExpression)];
+            case "==": return ["==", ["get", key], values[0]];
+            case "in": return ["match", ["get", key], values, true, false];
+            case "!in": return ["match", ["get", key], values, false, true];
+            default: throw new Error(`Base map style: unexpected filter ${JSON.stringify(f)}`);
+        }
+    }
+
+    // What the ground map keeps, by the first part of the style's layer id: land, sea, green
+    // and farmland, urban areas and the coastline. No roads, rail, borders, rivers or labels.
+    const GROUND_LAYERS = new Set([
+        "Land", "Urban area", "Vegetation small scale", "Openspace or forest", "Park or farming",
+        "Admin0 forest or park", "Admin1 forest or park", "Beach", "Bathymetry", "Marine area",
+        "Water area", "Water area large scale", "Water area medium scale", "Water area small scale",
+        "Coastline",
+    ]);
+
+    // The base map gets a pane under the tile pane, so every data layer draws above it.
+    map.createPane("basemap");
+    map.getPane("basemap").style.zIndex = 150;
+
+    // Esri layer ids are grouped by their first part, e.g. "Road/label/Local".
+    const layerGroup = layer => layer.id.split("/")[0];
+
+    // The style's URLs are relative to its own address; MapLibre needs them absolute.
+    const ESRI_SOURCE = {
+        type: "vector",
+        tiles: [`${ESRI_VECTOR_URL}/tile/{z}/{y}/{x}.pbf`],
+        maxzoom: 16,
+    };
+
+    function streetMapStyle() {
+        return fetchJson(`${ESRI_VECTOR_URL}/resources/styles/root.json`, "Base map style").then(style => {
+            style.sources.esri = { ...ESRI_SOURCE, bounds: GB_ZONE_BOUNDS };
+            style.sprite = `${ESRI_VECTOR_URL}/resources/sprites/sprite`;
+            style.glyphs = `${ESRI_VECTOR_URL}/resources/fonts/{fontstack}/{range}.pbf`;
+            style.layers = style.layers.filter(layer => {
+                if (layer.type !== "symbol") return true;
+                if (!KEEP_LABELS.has(layerGroup(layer))) return false;
+                layer.filter = layer.filter ? ["all", filterExpression(layer.filter), WITHIN_GB] : WITHIN_GB;
+                return true;
+            });
+            return style;
+        });
+    }
+
+    function groundStyle(style) {
+        return {
+            ...style,
+            sources: { esri: ESRI_SOURCE }, // everywhere, unlike the street map's
+            layers: style.layers.filter(layer => layer.type === "background" || GROUND_LAYERS.has(layerGroup(layer))),
+        };
+    }
+
+    // Clips a MapLibre layer's canvas to GB_ZONE. The clip is worked out from MapLibre's own
+    // camera each time it draws, and lives on the canvas, so it stays lined up when Leaflet
+    // moves or scales the canvas during zoom animations.
+    function clipToGbZone(layer) {
+        const gl = layer.getMaplibreMap();
+        const canvas = layer.getCanvas();
+        let clip = "";
+        const update = () => {
+            const points = GB_ZONE.map(lngLat => gl.project(lngLat));
+            const next = `polygon(${points.map(p => `${p.x.toFixed(1)}px ${p.y.toFixed(1)}px`).join(", ")})`;
+            if (next !== clip) canvas.style.clipPath = clip = next;
+        };
+        gl.on("render", update);
+        update();
+    }
+
+    streetMapStyle()
+        .then(style => {
+            let ground;
+            try {
+                ground = L.maplibreGL({
+                    style: groundStyle(style),
+                    pane: "basemap",
+                    attributionControl: { customAttribution: ESRI_ATTRIBUTION },
+                }).addTo(map);
+                clipToGbZone(L.maplibreGL({ style, pane: "basemap", attributionControl: false }).addTo(map));
+            } catch (err) {
+                if (ground) map.removeLayer(ground);
+                throw err;
+            }
+        })
+        .catch(err => {
+            // No vector map (style unreachable, or no WebGL): fall back to the image tiles,
+            // with roads and labels everywhere.
+            console.error(err);
+            L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+                attribution: ESRI_ATTRIBUTION,
+                pane: "basemap",
+                maxZoom: 16,
+            }).addTo(map);
+        });
 
     // ----------------------------------------------------------------- helpers
     function escapeHtml(text) {
@@ -57,13 +183,13 @@
         });
     }
 
-    // Resolves with the image; on failure rejects, or resolves null if optional.
-    function loadImage(url, { crossOrigin = false, optional = false } = {}) {
+    // Resolves with the image; rejects if it fails to load.
+    function loadImage(url, { crossOrigin = false } = {}) {
         return new Promise((resolve, reject) => {
             const img = new Image();
             if (crossOrigin) img.crossOrigin = "anonymous";
             img.onload = () => resolve(img);
-            img.onerror = () => (optional ? resolve(null) : reject(new Error(`${url} failed to load`)));
+            img.onerror = () => reject(new Error(`${url} failed to load`));
             img.src = url;
         });
     }
@@ -153,10 +279,10 @@
     for (let v = 0; v < DENSITY_CLASS_OF.length; v++) DENSITY_CLASS_OF[v] = densityClass(v);
 
     // ---------------------------------------------------- Great Britain outline
-    // Used to limit the elevation colours and the place names to GB. The ultra-generalised
-    // boundaries cut corners on the coastline, so the mask is widened by MASK_BUFFER_M into
-    // the sea. Sea is transparent anyway, and the buffer is far smaller than the gap to
-    // Ireland, the Isle of Man or France.
+    // Used to limit the elevation colours to GB. The ultra-generalised boundaries cut corners
+    // on the coastline, so the mask is widened by MASK_BUFFER_M into the sea. Sea is
+    // transparent anyway, and the buffer is far smaller than the gap to Ireland, the Isle of
+    // Man or France.
     const MASK_BUFFER_M = 1500;
 
     // Every ring projected once to zoom-0 pixel space; scaling to any zoom is then a multiply.
@@ -187,13 +313,14 @@
     }));
 
     const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = maskCanvas.height = TILE;
     const maskCtx = maskCanvas.getContext("2d", { willReadFrequently: true });
 
-    // Draws GB into a size x size pixel window whose top-left is (ox, oy) in zoom-z world
-    // pixels. Returns null if the window doesn't touch GB, otherwise the mask's RGBA pixels
-    // (alpha > 0 means "inside GB").
-    function gbMaskForWindow(shapes, z, ox, oy, size) {
-        const scale = 2 ** z;
+    // Draws GB into the tile at coords. Returns null if the tile doesn't touch GB, otherwise
+    // the mask's RGBA pixels (alpha > 0 means "inside GB").
+    function gbMaskForTile(shapes, coords) {
+        const scale = 2 ** coords.z;
+        const ox = coords.x * TILE, oy = coords.y * TILE, size = TILE;
         // Metres per pixel at ~54°N, the middle of GB.
         const metresPerPixel = 156543.03 * Math.cos(54 * Math.PI / 180) / scale;
         const bufferPx = MASK_BUFFER_M / metresPerPixel;
@@ -212,7 +339,6 @@
         }
         if (!touches) return null;
 
-        if (maskCanvas.width !== size) maskCanvas.width = maskCanvas.height = size;
         maskCtx.clearRect(0, 0, size, size);
         maskCtx.fillStyle = maskCtx.strokeStyle = "#000";
         maskCtx.fill(path);
@@ -289,7 +415,7 @@
             tile.width = tile.height = TILE;
             loadGbShapes()
                 .then(shapes => {
-                    const mask = gbMaskForWindow(shapes, coords.z, coords.x * TILE, coords.y * TILE, TILE);
+                    const mask = gbMaskForTile(shapes, coords);
                     if (!mask) return done(null, tile); // outside GB: leave the tile empty, skip the download
                     return loadImage(L.Util.template(ELEVATION_URL, coords), { crossOrigin: true }).then(img => {
                         paintElevation(tile, img, mask, coords);
@@ -564,138 +690,6 @@
         return `<div class="legend-title">People per km²</div>` +
             `<div class="legend-subtitle">${subtitle}</div>${rows}${note}`;
     }
-
-    // ------------------------------------------------------------- place names
-    // Esri's labels-only layer, which ranks places by importance: big cities show zoomed out,
-    // towns and districts appear as you zoom in. Only names in Great Britain are kept.
-    //
-    // The labels are images, so a plain coastline cut would slice coastal names like
-    // "Liverpool" in half. Instead each tile is assembled with its eight neighbours (so names
-    // that cross tile edges are seen whole), the label pixels are grouped into names, and a
-    // name is kept only if a good share of it lies over GB. Names over Ireland, the Isle of
-    // Man or the Continent are dropped whole.
-    const LABELS_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}";
-    const LABEL_KEEP_SHARE = 0.25; // keep a name if at least this share of its pixels is over GB
-    const LABEL_GAP_PX = 3;        // pixels this close belong to the same name
-    const LABEL_WINDOW = TILE * 3;
-    // url -> Promise<Image|null>. Neighbouring tiles share most of their 3 x 3 images, so
-    // a few screens' worth is plenty.
-    const labelImages = new LruCache(80);
-
-    function loadLabelImage(z, x, y) {
-        const url = L.Util.template(LABELS_URL, { z, x, y });
-        let promise = labelImages.get(url);
-        if (!promise) {
-            promise = loadImage(url, { crossOrigin: true, optional: true }); // null: no labels there
-            labelImages.set(url, promise);
-        }
-        return promise;
-    }
-
-    const labelCanvas = document.createElement("canvas");
-    labelCanvas.width = labelCanvas.height = LABEL_WINDOW;
-    const labelCtx = labelCanvas.getContext("2d", { willReadFrequently: true });
-    const labelComponent = new Int32Array(LABEL_WINDOW * LABEL_WINDOW);
-
-    function drawGbLabels(tile, images, mask) {
-        const W = LABEL_WINDOW;
-        const ctx = tile.getContext("2d");
-
-        // Window entirely over GB (most inland tiles): every name is kept, so just draw the
-        // middle tile.
-        let allInside = true;
-        for (let i = 3; i < mask.length; i += 4) {
-            if (mask[i] === 0) { allInside = false; break; }
-        }
-        if (allInside) {
-            if (images[4]) ctx.drawImage(images[4], 0, 0);
-            return;
-        }
-
-        labelCtx.clearRect(0, 0, W, W);
-        images.forEach((img, i) => {
-            if (img) labelCtx.drawImage(img, (i % 3) * TILE, Math.floor(i / 3) * TILE);
-        });
-        const src = labelCtx.getImageData(0, 0, W, W).data;
-
-        // Group label pixels into names (flood fill, bridging gaps up to LABEL_GAP_PX). Only
-        // names reaching the middle tile are drawn, so only seed from there.
-        const component = labelComponent.fill(-1);
-        const keep = [];
-        const stack = [];
-        for (let sy = TILE; sy < 2 * TILE; sy++) {
-            for (let sx = TILE; sx < 2 * TILE; sx++) {
-                const start = sy * W + sx;
-                if (src[start * 4 + 3] === 0 || component[start] !== -1) continue;
-                const id = keep.length;
-                let total = 0, inside = 0;
-                component[start] = id;
-                stack.push(start);
-                while (stack.length) {
-                    const p = stack.pop();
-                    total++;
-                    if (mask[p * 4 + 3] > 0) inside++;
-                    const px = p % W, py = (p - px) / W;
-                    for (let dy = -LABEL_GAP_PX; dy <= LABEL_GAP_PX; dy++) {
-                        const y = py + dy;
-                        if (y < 0 || y >= W) continue;
-                        for (let dx = -LABEL_GAP_PX; dx <= LABEL_GAP_PX; dx++) {
-                            const x = px + dx;
-                            if (x < 0 || x >= W) continue;
-                            const q = y * W + x;
-                            if (component[q] === -1 && src[q * 4 + 3] !== 0) {
-                                component[q] = id;
-                                stack.push(q);
-                            }
-                        }
-                    }
-                }
-                keep.push(inside / total >= LABEL_KEEP_SHARE);
-            }
-        }
-
-        // Copy the kept names in the middle tile.
-        const out = ctx.createImageData(TILE, TILE);
-        const d = out.data;
-        let any = false;
-        for (let y = 0; y < TILE; y++) {
-            for (let x = 0; x < TILE; x++) {
-                const p = (y + TILE) * W + (x + TILE);
-                if (component[p] === -1 || !keep[component[p]]) continue;
-                const o = (y * TILE + x) * 4;
-                d[o] = src[p * 4];
-                d[o + 1] = src[p * 4 + 1];
-                d[o + 2] = src[p * 4 + 2];
-                d[o + 3] = src[p * 4 + 3];
-                any = true;
-            }
-        }
-        if (any) ctx.putImageData(out, 0, 0);
-    }
-
-    const GbLabelsLayer = L.GridLayer.extend({
-        createTile(coords, done) {
-            const tile = document.createElement("canvas");
-            tile.width = tile.height = TILE;
-            loadGbShapes()
-                .then(shapes => {
-                    const mask = gbMaskForWindow(shapes, coords.z, (coords.x - 1) * TILE, (coords.y - 1) * TILE, LABEL_WINDOW);
-                    if (!mask) return done(null, tile); // nowhere near GB: nothing to download
-                    const loads = [];
-                    for (let dy = -1; dy <= 1; dy++) {
-                        for (let dx = -1; dx <= 1; dx++) loads.push(loadLabelImage(coords.z, coords.x + dx, coords.y + dy));
-                    }
-                    return Promise.all(loads).then(images => {
-                        drawGbLabels(tile, images, mask);
-                        done(null, tile);
-                    });
-                })
-                .catch(err => done(err, tile));
-            return tile;
-        },
-    });
-
-    new GbLabelsLayer({ pane: "labels", maxZoom: 16 }).addTo(map);
 
     // ------------------------------------------------------------------- modes
     // Each colouring: its label in the picker, how to show and hide it, its hover readout and
