@@ -4,7 +4,8 @@
 
 import { map, mapEl } from "./basemap.js";
 import {
-    DISTANCE_KM, distanceColour, isNoStation, placeAt, placeAtGrid, stationKm, updateStations,
+    GRADIENTS, cssColour, distanceColours, isNoStation, legendColours, placeAt, placeAtGrid, stationKm,
+    updateStations,
 } from "./distance.js";
 import { gradientScale } from "./panels.js";
 import { escapeHtml, fetchJson, fmt, fmtTenths, glZoom, loadSetting, once } from "./util.js";
@@ -42,30 +43,46 @@ maplibregl.addProtocol("areas", ({ url }, { signal }) => {
 // A scale's stops are the values it's labelled at, evenly spaced from the lightest colour to
 // the strongest.
 const strengthAt = (stops, i) => i / (stops.length - 1);
+
+// How the distance from a station is coloured, chosen in their legend.
+export const GRADIENT_STORAGE_KEY = "railmaker.distanceGradient";
+export let gradientName;
+export function setGradient(name) {
+    gradientName = Object.hasOwn(GRADIENTS, name) ? name : "dense";
+}
+setGradient(loadSetting(GRADIENT_STORAGE_KEY));
+// Its changes are handled in map.js, as the legend is redrawn with each.
+const gradientSelect = () =>
+    `<select class="form-select form-select-sm gradient-select" aria-label="How distance from a station is coloured">` +
+    Object.entries(GRADIENTS).map(([name, { label }]) =>
+        `<option value="${name}"${name === gradientName ? " selected" : ""}>${escapeHtml(label)}</option>`).join("") + `</select>`;
+
 // The MapLibre colour for a value on a scale, in an area whose distance from a station is in
 // its feature state (clear until it is). Values are blended between neighbouring stops on a
 // log scale (they span several orders of magnitude), of one more than each so a stop can be
 // 0. Both are held at the end colours beyond the first and last.
 const scaleColour = (stops, value) => ["case", ["==", ["feature-state", "km"], null], "rgba(0,0,0,0)",
-    ["interpolate", ["linear"], ["to-number", ["feature-state", "km"], 0], ...DISTANCE_KM.flatMap((km, column) => [km,
-        ["interpolate", ["linear"], ["ln", ["+", 1, value]],
-            ...stops.flatMap((v, i) => [Math.log1p(v), distanceColour(column, strengthAt(stops, i))])]])]];
+    ["interpolate", ["linear"], ["ln", ["+", 1, value]], ...stops.flatMap((v, i) => [Math.log1p(v),
+        ["interpolate", ["linear"], ["to-number", ["feature-state", "km"], 0],
+            ...distanceColours(GRADIENTS[gradientName], strengthAt(stops, i))
+                .flatMap(([km, colour]) => [km, cssColour(colour)])]])]];
 // The scale as a gradient two ways: the values up it, and the distances across, evenly
-// spaced. Each distance's colours fade in over the one before's, up to its own place.
+// spaced. Each value's colours fade in over the ones below, up to its own place.
 function densityScale(stops) {
-    const last = DISTANCE_KM.length - 1;
-    const layers = DISTANCE_KM.map((_, column) => {
-        const colours = stops.map((_, i) => `${distanceColour(column, strengthAt(stops, i))} ${strengthAt(stops, i) * 100}%`);
-        const fade = column === 0 ? "" :
-            `;mask-image:linear-gradient(to right, transparent ${(column - 1) / last * 100}%, #000 ${column / last * 100}%)`;
-        return `<div style="background:linear-gradient(to top, ${colours.join(",")})${fade}"></div>`;
+    const gradient = GRADIENTS[gradientName];
+    const { ticks } = gradient;
+    const layers = stops.map((_, i) => {
+        const colours = legendColours(gradient, strengthAt(stops, i))
+            .map(([at, colour]) => `${cssColour(colour)} ${at * 100}%`);
+        const fade = i === 0 ? "" : `;mask-image:linear-gradient(to top, transparent ${strengthAt(stops, i - 1) * 100}%, #000 ${strengthAt(stops, i) * 100}%)`;
+        return `<div style="background:linear-gradient(to right, ${colours.join(",")})${fade}"></div>`;
     }).join("");
     const labels = stops.map((v, i) => [i === stops.length - 1 ? `${fmt.format(v)}+` : fmt.format(v), "transparent"]);
-    const distances = DISTANCE_KM.map((km, i) => `<div>${km}${i === last ? "+" : ""}</div>`).join("");
-    return `<div class="distance-scale" style="--distances:${DISTANCE_KM.length}">` +
+    const distances = ticks.map((km, i) => `<div>${km}${i === ticks.length - 1 ? "+" : ""}</div>`).join("");
+    return gradientSelect() + `<div class="distance-scale" style="--distances:${ticks.length}">` +
         gradientScale(labels, { bar: `<div class="distance-layers">${layers}</div>` }) +
         `<div class="distance-labels">${distances}</div></div>` +
-        `<div class="legend-note zone-note">Across: km to the nearest station shown</div>`;
+        `<div class="legend-note zone-note">Across: km to the nearest station shown${gradient.note ? `. ${gradient.note}` : ""}</div>`;
 }
 
 let areas = null;      // the manifest and zones.json, once loaded

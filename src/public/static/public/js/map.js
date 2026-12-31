@@ -1,10 +1,10 @@
 // The page's map: the colourings to choose from, and switching between them.
 
 import {
-    AREAS_ATTRIBUTION, COMMUTE_STOPS, DENSITY_STOPS, JOBS_ATTRIBUTION, JOBS_STORAGE_KEY, areaAt,
-    areasLayer, areasMap, colourZones, commuteDensity, commuteInfo, commuteLegend, hideAreas,
-    jobCategory, jobDensity, jobSelect, jobStopsFor, jobsInfo, jobsLegend, loadAreas, loadJobs,
-    populationDensity, populationInfo, populationLegend, setJobCategory, updateDistances,
+    AREAS_ATTRIBUTION, COMMUTE_STOPS, DENSITY_STOPS, GRADIENT_STORAGE_KEY, JOBS_ATTRIBUTION,
+    JOBS_STORAGE_KEY, areaAt, areasLayer, areasMap, colourZones, commuteDensity, commuteInfo, commuteLegend,
+    gradientName, hideAreas, jobCategory, jobDensity, jobSelect, jobStopsFor, jobsInfo, jobsLegend, loadAreas, loadJobs,
+    populationDensity, populationInfo, populationLegend, setGradient, setJobCategory, updateDistances,
 } from "./areas.js";
 import { map, showRoads } from "./basemap.js";
 import {
@@ -118,6 +118,16 @@ jobSelect.addEventListener("change", e => {
     setJobCategory(jobSelect.value);
     saveSetting(JOBS_STORAGE_KEY, jobCategory);
     setMode("jobs");
+});
+// How distance from a station is coloured is chosen in the areas' legend.
+L.DomEvent.disableClickPropagation(legend.div);
+L.DomEvent.disableScrollPropagation(legend.div);
+legend.div.addEventListener("change", e => {
+    if (!e.target.matches(".gradient-select")) return;
+    setGradient(e.target.value);
+    saveSetting(GRADIENT_STORAGE_KEY, gradientName);
+    setMode(currentMode);
+    legend.div.querySelector(".gradient-select").focus(); // the legend was redrawn
 });
 railways.addControl();
 // The areas are coloured by the stations shown. Not on every frame while a range is dragged.
