@@ -67,7 +67,7 @@ export const updateStations = () => shownStations().then(features => {
 const EQUATOR_KM = 40075.017;
 const NO_STATION_KM = 9999; // with none shown, everywhere is far from one
 
-// Straight-line km from a place to the nearest station shown.
+// Straight-line km from a place to the nearest station (or tram stop) shown.
 export function stationKm({ x, y }) {
     if (!stations.length) return NO_STATION_KM;
     let lo = 0, hi = stations.length;

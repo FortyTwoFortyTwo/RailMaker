@@ -276,14 +276,17 @@ function applyFilter() {
 }
 
 // Every station the filters leave shown, in view or not, as GeoJSON features: those drawn
-// as stations (metro and closed ones too, if shown), not tram stops. With the railways off
+// as stations (metro and closed ones too, if shown), and tram stops. With the railways off
 // or zoomed out too far to draw them, the ones that would be.
 const loadStations = once(() => loadIndex().then(() => fetchJson(dataUrl("stations.geojson"), "Stations")));
 export function shownStations() {
     return loadStations().then(({ features }) => {
-        const dots = railwayLayers(index, Object.values(colourings)[0]).find(l => l.id === "stations-dot");
-        const filter = layerFilter(dots);
-        return features.filter(f => passesFilter(filter, f.properties));
+        const all = railwayLayers(index, Object.values(colourings)[0]);
+        const filterOf = id => layerFilter(all.find(l => l.id === id));
+        const stations = filterOf("stations-dot");
+        const places = filterOf("places-dot"); // signal boxes, depots and turntables too
+        return features.filter(({ properties }) =>
+            passesFilter(properties.place === "tram_stop" ? places : stations, properties));
     });
 }
 let stationsChanged = () => {};

@@ -82,7 +82,7 @@ function densityScale(stops) {
     return gradientSelect() + `<div class="distance-scale" style="--distances:${ticks.length}">` +
         gradientScale(labels, { bar: `<div class="distance-layers">${layers}</div>` }) +
         `<div class="distance-labels">${distances}</div></div>` +
-        `<div class="legend-note zone-note">Across: km to the nearest station shown${gradient.note ? `. ${gradient.note}` : ""}</div>`;
+        `<div class="legend-note zone-note">Across: km to the nearest station or tram stop shown${gradient.note ? `. ${gradient.note}` : ""}</div>`;
 }
 
 let areas = null;      // the manifest and zones.json, once loaded
@@ -184,7 +184,7 @@ export function areaAt(latlng) {
 // The hover readouts' line for how far a place is from a station.
 function stationInfo(place) {
     const km = place ? stationKm(place) : null;
-    return km === null || isNoStation(km) ? "" : `${fmtTenths.format(km)} km to a station<br>`;
+    return km === null || isNoStation(km) ? "" : `${fmtTenths.format(km)} km to a station or tram stop<br>`;
 }
 
 const zoneDensity = (count, i) => count / Math.max(areas.zones.area[i], 1e-4);
