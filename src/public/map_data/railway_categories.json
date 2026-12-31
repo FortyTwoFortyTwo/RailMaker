@@ -69,7 +69,7 @@
         "hover_tag": "operator",
         "missing_filter": "hide",
         "values": [
-            {"value": "network_rail", "label": "Network Rail", "colour": "#1f77b4", "when": [{"operator": {"contains": ["network rail"]}}]},
+            {"value": "network_rail", "label": "Network Rail", "colour": "#1f77b4", "when": [{"operator": {"contains": ["network rail"]}}, {"owner": {"contains": ["network rail"]}, "railmaker:status": "open"}]},
             {"value": "hs1", "label": "HS1 (High Speed 1)", "colour": "#d62728", "when": [{"operator": {"contains": ["hs1", "high speed 1"]}}]},
             {"value": "hs2", "label": "HS2 (High Speed 2)", "colour": "#1a237e", "when": [{"operator": {"contains": ["hs2", "high speed 2", "high speed two"]}}, {"railmaker:status": ["construction", "proposed"], "name": {"contains": ["hs2", "high speed 2", "high speed two"]}}]},
             {"value": "channel_tunnel", "label": "Channel Tunnel (Getlink)", "colour": "#8c564b", "when": [{"operator": {"contains": ["getlink", "eurotunnel"]}}]},

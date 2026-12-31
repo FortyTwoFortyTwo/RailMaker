@@ -270,6 +270,14 @@ class LifecycleTests(SimpleTestCase):
         self.assertEqual((props["owner"], props["elec"], props["mph"], props["highspeed"]), ("hs2", "ac_overhead", 199, "yes"))
         self.assertNotIn("elec_plan", props)
 
+    def test_network_rail_lines_tagged_with_their_train_operator(self):
+        """Such as the Island Line: Network Rail's by its owner tag, unless it isn't open."""
+        tags = {"operator": "South Western Railway", "owner": "Network Rail"}
+        self.assertEqual(self.props(railway="rail", **tags)["owner"], "network_rail")
+        self.assertEqual(self.props(railway="rail", owner="Network Rail")["owner"], "network_rail")
+        self.assertEqual(self.props(railway="rail", operator="South Western Railway")["owner"], "other")
+        self.assertEqual(self.props(railway="disused", disused__railway="rail", **tags)["owner"], "not_open")
+
     def test_trams_and_lines_not_open_have_an_owner(self):
         """So the operator legend, which starts with unrecorded and other ones hidden, shows them."""
         self.assertEqual(self.props(railway="tram")["owner"], "metro")
