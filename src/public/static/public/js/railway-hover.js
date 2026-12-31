@@ -104,13 +104,38 @@ export function railwayDescriber(categories) {
             `<span class="text-muted">${about.join(" &middot; ")}</span>`;
     }
 
+    // The usual lengths of Britain's main-line coaches, in metres: 20 m (most commuter
+    // trains in the south), 23 m (most others) and 26 m (the newest intercity trains).
+    const COACH_LENGTHS_M = [20, 23, 26];
+
+    // How many coaches fit along a platform. Only for ordinary trains: trams', metros' and
+    // narrow-gauge railways' vehicles vary too much.
+    function describeCoaches(p) {
+        if (!p.len || p.kind !== "rail") return null;
+        const fits = COACH_LENGTHS_M.map(m => [Math.floor(p.len / m), m]).filter(([n]) => n);
+        if (!fits.length) return "Shorter than one coach";
+        return "Fits " + fits.map(([n, m], i) =>
+            `${fmt.format(n)}${i ? "" : ` coach${n === 1 ? "" : "es"}`} of ${m} m`).join(", ");
+    }
+
+    // "About 240 m long, 4.2 m wide (2.5–6 m)": the range only where the width varies by 1 m or more.
+    function describeSize(p) {
+        const varies = p.wid_max - p.wid_min >= 1;
+        const size = [
+            p.len ? `${fmt.format(p.len)} m long` : null,
+            p.wid ? `${fmt.format(p.wid)} m wide${varies ? ` (${fmt.format(p.wid_min)}&ndash;${fmt.format(p.wid_max)} m)` : ""}` : null,
+        ].filter(Boolean);
+        return size.length ? `About ${size.join(", ")}` : null;
+    }
+
     function describePlatform(p) {
         const refs = (p.ref || "").split(/[;,]/).map(r => r.trim()).filter(Boolean).map(escapeHtml);
         const title = !refs.length ? "Platform"
             : refs.length === 1 ? `Platform ${refs[0]}`
                 : `Platforms ${refs.slice(0, -1).join(", ")} and ${refs[refs.length - 1]}`;
         const about = [p.name ? escapeHtml(p.name) : null, p.cov ? "Covered" : null, `OSM way ${escapeHtml(p.id)}`].filter(Boolean);
-        return `<strong>${title}</strong>${p.stn ? `<br>${escapeHtml(p.stn)}` : ""}<br>` +
+        const size = [describeSize(p), describeCoaches(p)].filter(Boolean).map(line => `${line}<br>`).join("");
+        return `<strong>${title}</strong>${p.stn ? `<br>${escapeHtml(p.stn)}` : ""}<br>` + size +
             `<span class="text-muted">${about.join(" &middot; ")}</span>`;
     }
 
