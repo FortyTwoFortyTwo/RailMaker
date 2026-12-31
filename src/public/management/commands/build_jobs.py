@@ -41,7 +41,7 @@ from pathlib import Path
 import numpy as np
 from django.core.management.base import BaseCommand, CommandError
 
-from ._commuting import likelihood_by_distance, likely_commuters
+from ._commuting import BAND_EDGES, likelihood_by_distance, likely_commuters
 from ._sources import CACHE_DIR_HELP, DATA_DIR, download, fetch_json, latest_link
 from .build_output_areas import NRS_GEOGRAPHY_PAGE, Command as OutputAreas
 
@@ -233,8 +233,8 @@ class Command(BaseCommand):
         homes, workplaces, trips = (np.array(column) for column in zip(*flows))
         curve = likelihood_by_distance(
             points, np.bincount(member_of, square_km[zones], count), homes, workplaces, trips.astype(float))
-        shown = ", ".join(f"{km} km {curve[km * 10] * 100:.2g}%" for km in (2, 5, 10, 20, 30, 50, 80))
-        self.stdout.write(f"Commuting by distance, from {kept:,} of {total:,} commutes, against next door: {shown}")
+        shown = ", ".join(f"{km} km {curve[km * 10] * 100:.3g}%" for km in (2, 5, 10, 20, 30, 50, 80))
+        self.stdout.write(f"Commuting by distance, from {kept:,} of {total:,} commutes, against {BAND_EDGES[0]} km: {shown}")
         return curve
 
     def set_data_zones(self, cache, areas):

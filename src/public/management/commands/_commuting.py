@@ -9,9 +9,10 @@ made no difference. (2011, as the 2021 census was taken in a lockdown.)
 
 import numpy as np
 
-# Distance bands (km). Beyond the last, few people travel there and back in a day; what the
+# Distance bands (km). Trips shorter than the first are ignored, as they're walkable: homes and
+# jobs that close don't count towards each other. Beyond the last, few people travel there and back in a day; what the
 # census has there is mostly people who gave their employer's head office.
-BAND_EDGES = np.array([0, 1, 2, 3, 4, 5, 6, 8, 10, 12.5, 15, 20, 25, 30, 40, 50, 60, 80, 100.0])
+BAND_EDGES = np.array([1.5, 2, 3, 4, 5, 6, 8, 10, 12.5, 15, 20, 25, 30, 40, 50, 60, 80, 100.0])
 STEP_KM = 0.1  # the likelihood is looked up to the nearest step
 CHUNK = 1000
 
@@ -29,8 +30,8 @@ def distances(points, area_km2, start, stop):
 
 
 def likelihood_by_distance(points, area_km2, homes, workplaces, trips):
-    """The likelihood of commuting for each STEP_KM of distance: 1 at its highest, 0 past the
-    last band. homes and workplaces index points, with trips between each pair of them."""
+    """The likelihood of commuting for each STEP_KM of distance: 1 at its highest, 0 before the
+    first band and past the last. homes and workplaces index points, with trips between each pair of them."""
     count = len(points)
     leaving = np.bincount(homes, trips, count)
     arriving = np.bincount(workplaces, trips, count)
@@ -42,11 +43,11 @@ def likelihood_by_distance(points, area_km2, homes, workplaces, trips):
     for start in range(0, count, CHUNK):
         stop = min(start + CHUNK, count)
         band = np.searchsorted(BAND_EDGES, distances(points, area_km2, start, stop), "right") - 1
-        inside = band < bands
+        inside = (band >= 0) & (band < bands)
         expected += np.bincount(band[inside], (leaving[start:stop, None] * arriving)[inside], bands)
         flows = slice(*np.searchsorted(homes, (start, stop)))
         flow_band = band[homes[flows] - start, workplaces[flows]]
-        inside = flow_band < bands
+        inside = (flow_band >= 0) & (flow_band < bands)
         made += np.bincount(flow_band[inside], trips[flows][inside], bands)
 
     known = expected > 0
@@ -56,7 +57,8 @@ def likelihood_by_distance(points, area_km2, homes, workplaces, trips):
     middles = ((BAND_EDGES[:-1] + BAND_EDGES[1:]) / 2)[known]
     steps = np.arange(0, BAND_EDGES[-1] + STEP_KM, STEP_KM)
     curve = np.exp(np.interp(steps, middles, np.log(np.maximum(ratio, 1e-300))))
-    return np.append(curve / curve[0], 0.0)
+    curve[steps < BAND_EDGES[0] - STEP_KM / 2] = 0
+    return np.append(curve / curve.max(), 0.0)
 
 
 def likely_commuters(points, area_km2, residents, jobs, curve):

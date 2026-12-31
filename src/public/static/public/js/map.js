@@ -1034,7 +1034,7 @@
         return `<div class="legend-title">Likely commuters per km²</div>` +
             `<div class="legend-subtitle">From homes and to jobs</div>` +
             densityScale(COMMUTE_STOPS, "160px") +
-            `<div class="legend-note zone-note">Counts for more with more jobs or homes in reach, by how far people commute</div>`;
+            `<div class="legend-note zone-note">Counts for more with more jobs or homes in reach, by how far people commute. Trips under 1.5 km are left out</div>`;
     }
 
     // ---------------------------------------------------------------- railways

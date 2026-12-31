@@ -823,14 +823,19 @@ class JobsDataTests(SimpleTestCase):
 
 class CommutingTests(SimpleTestCase):
     def test_likelihood_is_the_trips_made_over_those_expected(self):
-        # Two places 5.5 km apart, each with as many workers as jobs: 90 stay, 10 travel.
-        points = np.array([[0, 0], [5500, 0]], float)
+        # Of those living in one place, most work 1 km away, 100 work 2.5 km and 20 work 9 km
+        # away. The workplaces take the same numbers from elsewhere, so distance is all that differs.
+        points = np.array([[0, 0], [1000, 0], [0, 2500], [0, -9000], [300_000, 0]], float)
+        homes, workplaces = np.array([0, 0, 0, 4, 4]), np.array([1, 2, 3, 2, 3])
         curve = _commuting.likelihood_by_distance(
-            points, np.array([1.0, 1.0]), np.array([0, 0, 1, 1]), np.array([0, 1, 1, 0]), np.array([90.0, 10, 90, 10]))
-        self.assertAlmostEqual(curve[0], 1)
-        self.assertAlmostEqual(curve[55], 10 / 90)
+            points, np.ones(5), homes, workplaces, np.array([500.0, 100, 20, 20, 100]))
+        self.assertAlmostEqual(curve[25], 1)
+        self.assertAlmostEqual(curve[90], 20 / 100)
         self.assertEqual(curve[-1], 0)
-        self.assertTrue((np.diff(curve) <= 0).all())
+        # Walkable trips are ignored, however many there are.
+        self.assertEqual(curve[14], 0)
+        self.assertAlmostEqual(curve[15], 1)
+        self.assertTrue((np.diff(curve[15:]) <= 0).all())
 
     def test_homes_and_jobs_in_reach_of_each_other_count_for_more(self):
         # Most homes are beside a town full of jobs; the rest, and some jobs, are far from anything.
