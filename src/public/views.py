@@ -10,5 +10,5 @@ def is_hard_refresh(request):
 
 
 def index(request):
-    # A hard refresh also clears the map's saved railway filters (see map.js).
+    # A hard refresh also clears the map's saved railway filters (see railways.js).
     return render(request, "public/index.html", {"reset_filters": is_hard_refresh(request)})

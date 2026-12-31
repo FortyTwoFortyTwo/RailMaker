@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="{% static "leaflet/leaflet.css" %}">
     <script src="{% static "leaflet/leaflet.js" %}"></script>
 
-    <!-- MapLibre GL draws the vector base map inside Leaflet. Its style is fetched by map.js;
+    <!-- MapLibre GL draws the vector base map inside Leaflet. Its style is fetched by basemap.js;
          preloading it lets the download run while the scripts load. -->
     <link rel="preload" href="https://basemaps.arcgis.com/arcgis/rest/services/World_Basemap_v2/VectorTileServer/resources/styles/root.json" as="fetch" crossorigin>
     <link rel="stylesheet" href="{% static "maplibre/maplibre-gl.css" %}">
@@ -27,5 +27,5 @@
          data-jobs-url="{% static "public/data/jobs/index.json" %}"
          data-railways-url="{% static "public/data/railways/index.json" %}"{% if reset_filters %}
          data-reset-filters{% endif %}></div>
-    <script src="{% static "public/js/map.js" %}"></script>
+    <script type="module" src="{% static "public/js/map.js" %}"></script>
 {% endblock %}
