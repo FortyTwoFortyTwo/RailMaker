@@ -6,6 +6,8 @@
     const OUTPUT_AREAS_URL = new URL(mapEl.dataset.outputAreasUrl, location.href);
     const STORAGE_KEY = "railmaker.mapColouring";
     const TILE = 256;
+    // MapLibre zooms run one below Leaflet's here (512 px tiles against 256 px).
+    const glZoom = leafletZoom => leafletZoom - 1;
 
     // ---------------------------------------------------------------- base map
     // Mainland Great Britain, from the Lizard to Dunnet Head and Ardnamurchan to Lowestoft.
@@ -35,6 +37,8 @@
     const DROP_LINES = new Set(["Railroad"]);
     // Line groups hidden while the map is coloured, so the colours read clearly.
     const ROAD_LINES = new Set(["Road", "Road tunnel", "Trail or path"]);
+    // Roads show from the zoom stations do (STATIONS_MIN_ZOOM in build_railways).
+    const ROADS_MIN_ZOOM = 10;
 
     // Outside Great Britain the base map shows only land, water and urban areas. A plain
     // "ground" map is drawn everywhere, and the street map over it, clipped on screen to this
@@ -113,6 +117,11 @@
             style.sprite = `${ESRI_VECTOR_URL}/resources/sprites/sprite`;
             style.glyphs = `${ESRI_VECTOR_URL}/resources/fonts/{fontstack}/{range}.pbf`;
             style.layers = style.layers.filter(layer => {
+                if (ROAD_LINES.has(layerGroup(layer))) {
+                    const from = glZoom(ROADS_MIN_ZOOM);
+                    if (layer.maxzoom <= from) return false; // only for zooms without roads
+                    layer.minzoom = Math.max(layer.minzoom || 0, from);
+                }
                 if (layer.type !== "symbol") return !DROP_LINES.has(layerGroup(layer));
                 if (!KEEP_LABELS.has(layerGroup(layer))) return false;
                 layer.filter = layer.filter ? ["all", filterExpression(layer.filter), WITHIN_GB] : WITHIN_GB;
@@ -903,8 +912,6 @@
     const RAILWAYS_FILTER_STORAGE_KEY = "railmaker.railways.filters";
     const RAILWAYS_ATTRIBUTION = 'Railways &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
     const RAILWAY_BLOCK_CACHE_LIMIT = 96;
-    // MapLibre zooms run one below Leaflet's here (512 px tiles against 256 px).
-    const glZoom = leafletZoom => leafletZoom - 1;
 
     // A colouring from one of index.json's categories, by its shape: stops ([[number, colour]],
     // blended between; past the top is drawn as it), steps ([{ from, label, colour }], each
