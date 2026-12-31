@@ -121,6 +121,27 @@ class TrackGroupingTests(SimpleTestCase):
         group_tracks(tracks)
         self.assertEqual([p.get("route_tracks") for p, _ in tracks], [2, 2, 4, None])
 
+    def test_tracks_each_tagged_with_the_routes_count_are_one_track(self):
+        tracks = [self._track(n, [(0, 4 * n), (3000, 4 * n)], tracks=4, route_tracks=4) for n in range(1, 5)]
+        props, _, _ = self._group(tracks)
+        self.assertEqual([(p["tracks"], p["route_tracks"]) for p, _ in tracks], [(1, 4)] * 4)
+        self.assertEqual([p["tracks"] for p in props], [4])
+
+    def test_line_standing_for_several_tracks_keeps_its_count(self):
+        tracks = [
+            # Alone, in two ways end to end (one too short to be sampled but at its ends).
+            self._track(1, [(0, 0), (3000, 0)], tracks=2, route_tracks=2),
+            self._track(2, [(3000, 0), (3010, 0)], tracks=2, route_tracks=2),
+            # Fewer lines mapped than tagged.
+            self._track(3, [(0, 500), (3000, 500)], elr="OTH1", tracks=4, route_tracks=4),
+            self._track(4, [(0, 504), (3000, 504)], elr="OTH1", tracks=4, route_tracks=4),
+            # Beside another track for only a little of the way.
+            self._track(5, [(0, 1000), (3000, 1000)], elr="OTH2", tracks=2, route_tracks=2),
+            self._track(6, [(0, 1004), (500, 1004)], elr="OTH2"),
+        ]
+        group_tracks(tracks)
+        self.assertEqual([p["tracks"] for p, _ in tracks], [2, 2, 4, 4, 2, 1])
+
     def test_sidings_are_left_out(self):
         props, _, _ = self._group([
             self._track(1, [(0, 0), (3000, 0)]),

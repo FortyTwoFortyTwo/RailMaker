@@ -29,6 +29,11 @@ check on the measuring. Each running track without a tagged count is then given 
 was measured in for most of its length, so tracks (drawn zoomed in) and sections (zoomed out)
 agree.
 
+A track's own tracks tag should be how many tracks its line stands for, but some carry the
+route's count on each track. A line with that many mapped lines across its route, itself
+included, at half or more of its samples is taken as one track, so it isn't drawn as wide as
+all of them.
+
 Distances are in metres on a flat projection local to each group, accurate enough over the
 few tens of metres the measuring spans.
 """
@@ -48,6 +53,7 @@ COVER_M = 6.0
 JOIN_M = 35.0
 MIN_SECTION_M = 300.0       # platform loops are often 200-300 m
 MIN_RUN_M = 30.0
+SAME_TRACK_M = 1.0          # lines closer than this are one track: the next way along, or a junction
 CELL_M = 25.0
 PARALLEL_MIN_GROUPS = 200   # fewer routes than this are grouped in this process: starting
                             # worker processes costs more than it saves
@@ -231,11 +237,12 @@ def _smooth(keys, min_samples):
     return [k for k, n in runs for _ in range(n)]
 
 
-def _group_sections(tracks, pairs, measured_counts):
+def _group_sections(tracks, pairs, measured_counts, mapped_counts):
     """Sections for one group: [(props, [[lon, lat], ...]), ...]. tracks: [(props, coords)].
 
     Adds to pairs, a Counter of (tagged, measured) track counts at points with a tagged one,
-    and to measured_counts, {way id: Counter of the section counts it was sampled in}.
+    to measured_counts, {way id: Counter of the section counts it was sampled in}, and to
+    mapped_counts, {way id: Counter of the lines mapped across the route at its samples}.
     """
     lat0 = sum(c[1] for _, coords in tracks for c in coords) / sum(len(coords) for _, coords in tracks)
     kx, ky = metres_per_degree(lat0)
@@ -250,7 +257,9 @@ def _group_sections(tracks, pairs, measured_counts):
             segment_grid.add((tid, i), min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
 
     def measure(tid, i):
-        """(members, centre x, y) of the route across track tid's point i."""
+        """(members, lines side by side, centre x, y) of the route across track tid's point i.
+        Lines meeting end to end or at a junction there are all members, but side by side
+        they count once."""
         pts = lines[tid]
         px, py = pts[i]
         ax, ay = pts[max(i - 1, 0)]
@@ -287,7 +296,11 @@ def _group_sections(tracks, pairs, measured_counts):
             hi += 1
         members = [t_id for t_id, _ in ordered[lo:hi + 1]]
         mid = (ordered[lo][1] + ordered[hi][1]) / 2
-        return members, px + nx * mid, py + ny * mid
+        beside, last = 0, None
+        for _, t in ordered[lo:hi + 1]:
+            if last is None or t - last > SAME_TRACK_M:
+                beside, last = beside + 1, t
+        return members, beside, px + nx * mid, py + ny * mid
 
     drawn = _Grid()  # centreline segments drawn so far
 
@@ -316,7 +329,8 @@ def _group_sections(tracks, pairs, measured_counts):
         if indices[-1] != len(lines[tid]) - 1:
             indices.append(len(lines[tid]) - 1)
         for i in indices:
-            members, cx, cy = measure(tid, i)
+            members, beside, cx, cy = measure(tid, i)
+            mapped_counts[tracks[tid][0]["id"]][beside] += 1
             # Starting a centreline looks further, for one to join; one query does for both.
             near = nearest_drawn(cx, cy, COVER_M if run else JOIN_M)
             if near and near[0] <= COVER_M:
@@ -399,16 +413,24 @@ def _section_props(key, members):
 
 def _group_one(tracks):
     """_group_sections for one group, returning what it adds to: (sections, pairs,
-    measured_counts). A worker process's job, so it shares nothing with the others."""
-    pairs, measured_counts = Counter(), defaultdict(Counter)
-    return _group_sections(tracks, pairs, measured_counts), pairs, measured_counts
+    measured_counts, mapped_counts). A worker process's job, so it shares nothing with the others."""
+    pairs, measured_counts, mapped_counts = Counter(), defaultdict(Counter), defaultdict(Counter)
+    sections = _group_sections(tracks, pairs, measured_counts, mapped_counts)
+    return sections, pairs, measured_counts, mapped_counts
+
+
+def _is_one_track(tracks, counts):
+    """Whether a line tagged with this many tracks is just one of them: that many lines are
+    mapped side by side at half or more of its samples (counts: {lines: samples})."""
+    return tracks > 1 and 2 * sum(n for lines, n in counts.items() if lines >= tracks) >= sum(counts.values()) > 0
 
 
 def group_tracks(railways, log=None):
     """Route sections for the open running lines among [(props, coords), ...].
 
     Also gives each running track without a tagged route_tracks the count of the sections it
-    runs along most. Returns ([(props, [[lon, lat], ...]), ...], pairs), where pairs counts
+    runs along most, and sets tracks to 1 on those tagged with their route's count (see
+    _is_one_track). Returns ([(props, [[lon, lat], ...]), ...], pairs), where pairs counts
     (tagged, measured) track counts at the points that have a tagged one.
 
     Routes are grouped independently, so with PARALLEL_MIN_GROUPS or more they're shared out
@@ -422,13 +444,20 @@ def group_tracks(railways, log=None):
         groups[group_key(props, coords, adopted.get(props.get("id")))].append((props, coords))
     pairs = Counter()
     measured_counts = defaultdict(Counter)
+    mapped_counts = {}  # each way is in one group
     sections = []
-    for group_sections, group_pairs, group_counts in parallel_map(
+    for group_sections, group_pairs, group_counts, group_mapped in parallel_map(
             _group_one, groups.values(), PARALLEL_MIN_GROUPS, chunksize=16):
         sections.extend(group_sections)
         pairs.update(group_pairs)
         for way_id, counts in group_counts.items():
             measured_counts[way_id].update(counts)
+        mapped_counts.update(group_mapped)
+    single = 0
+    for props, _ in running:
+        if _is_one_track(props.get("tracks", 1), mapped_counts.get(props.get("id"), {})):
+            props["tracks"] = 1
+            single += 1
     filled = 0
     for props, _ in railways:
         counts = measured_counts.get(props.get("id"))
@@ -438,6 +467,7 @@ def group_tracks(railways, log=None):
     if log:
         log(f"  {len(adopted):,} tracks without an ELR grouped with the tracks they run beside")
         log(f"  {filled:,} tracks without a tagged route count given their sections'")
+        log(f"  {single:,} tracks tagged with their route's count taken as one track each")
     return sections, pairs
 
 
