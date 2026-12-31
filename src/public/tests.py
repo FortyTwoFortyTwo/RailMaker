@@ -6,11 +6,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 from django.contrib.staticfiles import finders
+from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
-from public.management.commands import _sources
+from public.management.commands import _commuting, _sources, build_jobs
 from public.management.commands._categories import (
     _RULES, CATEGORIES, CLASSIFIED, CUT_CATEGORIES, FILTERED_PROPS, RAILWAY_TAG_VALUES, SECTION_PROPS, TAGS,
     category_values, classify, copied_tags, cut_values, load_categories, map_categories, section_values,
@@ -47,6 +49,7 @@ class PageTests(TestCase):
         self.assertContains(response, "public/js/osgb.js")
         self.assertContains(response, "public/data/gb_outline.geojson")
         self.assertContains(response, "public/data/oa/index.json")
+        self.assertContains(response, "public/data/jobs/index.json")
         self.assertContains(response, "public/data/railways/index.json")
 
     def test_hard_refresh_resets_railway_filters(self):
@@ -780,6 +783,84 @@ class TrackGroupingTests(SimpleTestCase):
             self._track(2, [(0, 4), (3000, 4)], service="siding"),
         ])
         self.assertEqual([p["tracks"] for p in props], [1])
+
+
+@unittest.skipUnless(finders.find("public/data/jobs/index.json"), "jobs data not built; run `py manage.py build_jobs`")
+class JobsDataTests(SimpleTestCase):
+    def setUp(self):
+        folder = Path(finders.find("public/data/jobs/index.json")).parent
+        self.folder = folder
+        self.index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+        self.zones = json.loads((folder / "zones.json").read_text(encoding="utf-8"))
+
+    def test_blocks_listed_in_index_exist(self):
+        for level in self.index["levels"]:
+            self.assertEqual(level["kind"], "zones")
+            self.assertTrue(level["blocks"])
+            for key in level["blocks"]:
+                self.assertTrue((self.folder / level["folder"] / f"{key}.png").exists(), key)
+
+    def test_every_zone_has_a_value_for_every_category(self):
+        count = len(self.zones["codes"])
+        self.assertEqual({code[0] for code in self.zones["codes"]}, {"E", "W", "S"})
+        self.assertEqual(set(self.zones["jobs"]), {c["key"] for c in self.index["categories"]})
+        for values in (self.zones["names"], self.zones["area"], self.zones["population"],
+                       self.zones["commuters_from"], self.zones["commuters_to"], *self.zones["jobs"].values()):
+            self.assertEqual(len(values), count)
+        self.assertGreater(min(self.zones["area"]), 0)
+
+    def test_likely_commuters_are_some_of_the_workers_and_jobs(self):
+        ratio = self.index["workers_per_resident"]
+        for people, jobs, leaving, arriving in zip(self.zones["population"], self.zones["jobs"]["all"],
+                                                   self.zones["commuters_from"], self.zones["commuters_to"]):
+            self.assertTrue(0 <= leaving <= people * ratio + 1)
+            self.assertTrue(0 <= arriving <= jobs)
+
+    def test_the_city_of_london_has_the_most_jobs(self):
+        jobs = self.zones["jobs"]["all"]
+        self.assertIn("City of London", self.zones["names"][jobs.index(max(jobs))])
+
+
+class CommutingTests(SimpleTestCase):
+    def test_likelihood_is_the_trips_made_over_those_expected(self):
+        # Two places 5.5 km apart, each with as many workers as jobs: 90 stay, 10 travel.
+        points = np.array([[0, 0], [5500, 0]], float)
+        curve = _commuting.likelihood_by_distance(
+            points, np.array([1.0, 1.0]), np.array([0, 0, 1, 1]), np.array([0, 1, 1, 0]), np.array([90.0, 10, 90, 10]))
+        self.assertAlmostEqual(curve[0], 1)
+        self.assertAlmostEqual(curve[55], 10 / 90)
+        self.assertEqual(curve[-1], 0)
+        self.assertTrue((np.diff(curve) <= 0).all())
+
+    def test_homes_and_jobs_in_reach_of_each_other_count_for_more(self):
+        # Most homes are beside a town full of jobs; the rest, and some jobs, are far from anything.
+        points = np.array([[0, 0], [2000, 0], [500_000, 0], [900_000, 0]], float)
+        residents = np.array([3000.0, 0, 1000, 0])
+        jobs = np.array([0.0, 1500, 0, 500])
+        curve = np.append(np.linspace(1, 0.01, 1000), 0)
+        leaving, arriving = _commuting.likely_commuters(points, np.ones(4), residents, jobs, curve)
+        self.assertGreater(leaving[0], 0)
+        self.assertGreater(arriving[1], 0)
+        self.assertEqual(leaving[2], 0)
+        # The far town has no workers in reach.
+        self.assertEqual(arriving[3], 0)
+        self.assertTrue((leaving <= residents / 2).all() and (arriving <= jobs).all())
+
+
+class JobCategoryTests(SimpleTestCase):
+    def test_industry_ids_and_query(self):
+        names = [(1, "Total"), (47, "47 : Retail trade"), (471, "471 : Non-specialised stores"), (55, "55 : Accommodation")]
+        ids = build_jobs.industry_ids({"structure": {"codelists": {"codelist": [
+            {"code": [{"value": value, "description": {"value": name}} for value, name in names]}]}}})
+        self.assertEqual(build_jobs.industry_query(None, ids), 1)
+        self.assertEqual(build_jobs.industry_query(["471", "55"], ids), "MAKE|jobs|471;55")
+        with self.assertRaises(CommandError):
+            build_jobs.industry_query(["99"], ids)
+
+    def test_no_industry_is_counted_twice(self):
+        codes = [sic for _, _, _, sics in build_jobs.CATEGORIES for sic in sics or []]
+        for a in codes:
+            self.assertEqual([b for b in codes if b.startswith(a)], [a])
 
 
 class LatestSourceTests(SimpleTestCase):

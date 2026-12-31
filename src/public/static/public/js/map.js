@@ -4,7 +4,9 @@
     const mapEl = document.getElementById("map");
     const GB_OUTLINE_URL = mapEl.dataset.gbOutlineUrl;
     const OUTPUT_AREAS_URL = new URL(mapEl.dataset.outputAreasUrl, location.href);
+    const JOBS_URL = new URL(mapEl.dataset.jobsUrl, location.href);
     const STORAGE_KEY = "railmaker.mapColouring";
+    const JOBS_STORAGE_KEY = "railmaker.jobCategory";
     const TILE = 256;
     // MapLibre zooms run one below Leaflet's here (512 px tiles against 256 px).
     const glZoom = leafletZoom => leafletZoom - 1;
@@ -410,19 +412,21 @@
     // areas: [people per km², colour], blended between neighbouring stops on a log scale
     // (densities span four orders of magnitude), and held at the end colours beyond the
     // first and last.
-    const DENSITY_STOPS = [
+    const logStops = stops =>
+        stops.map(([v, hex]) => [Math.log(v), [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)), v, hex]);
+    const DENSITY_STOPS = logStops([
         [10, "#ffffcc"], [50, "#ffeda0"], [100, "#fed976"], [250, "#feb24c"], [500, "#fd8d3c"],
         [1000, "#fc4e2a"], [2500, "#e31a1c"], [5000, "#bd0026"], [10000, "#800026"], [25000, "#4a0016"],
-    ].map(([v, hex]) => [Math.log(v), [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)), v, hex]);
+    ]);
 
-    // Writes a density's colour to out[o..o+3], opaque.
-    function densityRgba(value, out, o) {
+    // Writes a density's colour on a scale to out[o..o+3], opaque.
+    function densityRgba(value, out, o, stops = DENSITY_STOPS) {
         const x = Math.log(Math.max(value, 1e-9));
-        const last = DENSITY_STOPS.length - 1;
+        const last = stops.length - 1;
         let s = 0;
-        while (s < last - 1 && x > DENSITY_STOPS[s + 1][0]) s++;
-        const [x0, c0] = DENSITY_STOPS[s];
-        const [x1, c1] = DENSITY_STOPS[s + 1];
+        while (s < last - 1 && x > stops[s + 1][0]) s++;
+        const [x0, c0] = stops[s];
+        const [x1, c1] = stops[s + 1];
         const t = Math.min(Math.max((x - x0) / (x1 - x0), 0), 1);
         for (let k = 0; k < 3; k++) out[o + k] = Math.round(c0[k] + (c1[k] - c0[k]) * t);
         out[o + 3] = 255;
@@ -705,17 +709,19 @@
     //   kind "density" (overviews): pixels hold the density of the output area at each cell's
     //     centre, i.e. what the detail level would show there. Zoomed out, output areas are
     //     smaller than a screen pixel, so this saves loading every detail block.
+    //   kind "zones" (jobs and commuting, at every level): pixels are zone numbers that mean the same
+    //     in every block, coloured from one table (see zoneColours below).
     // It also names the census each area code prefix (E, W, S) comes from.
     const OA_ATTRIBUTION = "Population: ONS Census (England &amp; Wales), NRS Scotland&rsquo;s Census &middot; Output area boundaries: ONS, NRS &middot; Contains OS data &copy; Crown copyright and database right";
 
     // Decoded blocks kept per level, enough for a screen or two at that level's zooms.
     // Detail blocks are ~2 MB each decoded; overview blocks ~0.5 MB.
-    const OA_CACHE_LIMIT = { areas: 32, density: 64 };
+    const OA_CACHE_LIMIT = { areas: 32, density: 64, zones: 48 };
 
     // The manifest, with levels most detailed first and each level's zoom range filled in.
     // Each level gets a block cache: "bx_by" -> Promise<block>, and "bx_by" -> block once
     // loaded (for hover's synchronous lookups).
-    const loadOaManifest = once(() => fetchJson(OUTPUT_AREAS_URL, "Population data").then(manifest => {
+    const loadBlockManifest = (url, what) => fetchJson(url, what).then(manifest => {
         const sorted = manifest.levels.slice().sort((a, b) => b.min_zoom - a.min_zoom);
         const levels = sorted.map((level, i) => {
             const loaded = new Map();
@@ -723,13 +729,13 @@
                 ...level,
                 maxZoom: i === 0 ? map.getMaxZoom() : sorted[i - 1].min_zoom - 1,
                 available: new Set(level.blocks),
-                base: new URL(`${level.folder}/`, OUTPUT_AREAS_URL),
+                base: new URL(`${level.folder}/`, url),
                 loaded,
                 cache: new LruCache(OA_CACHE_LIMIT[level.kind] || 32, key => loaded.delete(key)),
             };
         });
         return { ...manifest, levels };
-    }));
+    });
     let oaManifest = null; // set once loaded, for hover and the legend
 
     function loadOaBlock(level, key) {
@@ -745,8 +751,8 @@
             const values = new Uint16Array(img.width * img.height);
             for (let i = 0, p = 0; p < values.length; i += 4, p++) values[p] = (d[i] << 8) | d[i + 1];
             // RGBA per pixel value: per area number for detail blocks (0 = no area, transparent),
-            // else the shared per-density table.
-            let colours = DENSITY_LUT;
+            // else the shared per-density or per-zone table.
+            let colours = level.kind === "zones" ? zoneColours : DENSITY_LUT;
             if (meta) {
                 colours = new Uint8Array((meta.codes.length + 1) * 4);
                 meta.density.forEach((v, i) => densityRgba(v, colours, (i + 1) * 4));
@@ -841,26 +847,32 @@
     });
 
     // One layer per level, made once the manifest has loaded.
-    const loadOaLayers = once(() => loadOaManifest().then(manifest => {
-        oaManifest = manifest;
-        return manifest.levels.map(level => new OutputAreaLayer({
-            level,
-            minZoom: level.min_zoom,
-            maxZoom: level.maxZoom,
-            opacity: 0.8,
-            attribution: OA_ATTRIBUTION,
-        }));
+    const blockLayers = (manifest, attribution) => manifest.levels.map(level => new OutputAreaLayer({
+        level,
+        minZoom: level.min_zoom,
+        maxZoom: level.maxZoom,
+        opacity: 0.8,
+        attribution,
     }));
+    const loadOaLayers = once(() => loadBlockManifest(OUTPUT_AREAS_URL, "Population data").then(manifest => {
+        oaManifest = manifest;
+        return blockLayers(manifest, OA_ATTRIBUTION);
+    }));
+
+    // The block under the mouse and its pixel value there (0 = none, or not loaded yet).
+    function blockAt(manifest, latlng) {
+        const zoom = map.getZoom();
+        const level = manifest.levels.find(l => zoom >= l.min_zoom && zoom <= l.maxZoom);
+        if (!level) return { block: null, value: 0 };
+        const [easting, northing] = OSGB.fromLatLng(latlng.lat, latlng.lng);
+        const bx = Math.floor(easting / level.block_size), by = Math.floor(northing / level.block_size);
+        const block = level.loaded.get(`${bx}_${by}`);
+        return { block, value: block ? blockValue(level, block, bx, by, easting, northing) : 0 };
+    }
 
     function onOutputAreaMouseMove(e) {
         if (!oaManifest) return;
-        const zoom = map.getZoom();
-        const level = oaManifest.levels.find(l => zoom >= l.min_zoom && zoom <= l.maxZoom);
-        if (!level) return info.hide();
-        const [easting, northing] = OSGB.fromLatLng(e.latlng.lat, e.latlng.lng);
-        const bx = Math.floor(easting / level.block_size), by = Math.floor(northing / level.block_size);
-        const block = level.loaded.get(`${bx}_${by}`);
-        const value = block ? blockValue(level, block, bx, by, easting, northing) : 0;
+        const { block, value } = blockAt(oaManifest, e.latlng);
         if (!value) return info.hide();
         if (!block.meta) {
             info.show(
@@ -879,10 +891,11 @@
         );
     }
 
+    const densityScale = (stops, height = "200px") => gradientScale(stops.map(([, , v, hex], i) =>
+        [i === stops.length - 1 ? `${fmt.format(v)}+` : fmt.format(v), hex]), height);
+
     function densityLegend() {
-        const last = DENSITY_STOPS.length - 1;
-        const rows = gradientScale(DENSITY_STOPS.map(([, , v, hex], i) =>
-            [i === last ? `${fmt.format(v)}+` : fmt.format(v), hex]), "200px");
+        const rows = densityScale(DENSITY_STOPS);
         let subtitle = "Census output areas";
         let note = "";
         if (oaManifest) {
@@ -894,6 +907,134 @@
         }
         return `<div class="legend-title">People per km²</div>` +
             `<div class="legend-subtitle">${subtitle}</div>${rows}${note}`;
+    }
+
+    // ------------------------------------------------------- jobs: where people work
+    // Jobs by place of work and industry (ONS BRES), built by build_jobs for LSOAs (England and
+    // Wales) and data zones (Scotland). Drawn like the output areas, but the blocks only hold
+    // zone numbers: zones.json has every zone's jobs, so another category is only a recolour.
+    const JOBS_ATTRIBUTION = "Jobs: ONS Business Register and Employment Survey (Nomis) &middot; Population and commuting: ONS and NRS censuses &middot; Boundaries: ONS, NRS &middot; Contains OS data &copy; Crown copyright and database right";
+
+    // ColorBrewer Purples, extended darker: a different hue from the population's, so the two
+    // can't be mistaken. Single industries have about a tenth of all jobs, so their scale is
+    // a tenth of it.
+    const JOB_COLOURS = ["#efedf5", "#dadaeb", "#bcbddc", "#9e9ac8", "#807dba", "#6a51a3", "#54278f", "#3f007d", "#22004a"];
+    const jobStops = values => logStops(values.map((v, i) => [v, JOB_COLOURS[i]]));
+    const JOB_STOPS_ALL = jobStops([25, 100, 250, 1000, 2500, 10000, 25000, 100000, 250000]);
+    const JOB_STOPS_ONE = jobStops([2.5, 10, 25, 100, 250, 1000, 2500, 10000, 25000]);
+    const jobStopsFor = key => key === "all" ? JOB_STOPS_ALL : JOB_STOPS_ONE;
+
+    // Likely commuting (see below), in its own hue: ColorBrewer BuGn, extended darker.
+    const COMMUTE_STOPS = logStops([
+        [25, "#e5f5f9"], [100, "#ccece6"], [250, "#99d8c9"], [1000, "#66c2a4"], [2500, "#41ae76"],
+        [5000, "#238b45"], [10000, "#006d2c"], [25000, "#00441b"], [100000, "#001f0d"],
+    ]);
+
+    // RGBA per zone number for the chosen category, or likely commuting; the least get the
+    // palest colour, as the bright base map showing through would stand out more than they should.
+    const zoneColours = new Uint8Array(65536 * 4);
+    let jobCategory = loadSetting(JOBS_STORAGE_KEY) || "all";
+    let jobsData = null; // { manifest, zones, layers } once loaded
+
+    const zoneDensity = (count, i) => count / Math.max(jobsData.zones.area[i], 1e-4);
+    const jobDensity = (key, i) => zoneDensity(jobsData.zones.jobs[key][i], i);
+    const commuteDensity = i => zoneDensity(jobsData.zones.commuters_from[i] + jobsData.zones.commuters_to[i], i);
+
+    // Jobs and likely commuting share their zones, blocks and layers: only the colours differ.
+    function colourZones() {
+        const commute = currentMode === "commute";
+        const stops = commute ? COMMUTE_STOPS : jobStopsFor(jobCategory);
+        zoneColours.fill(0);
+        jobsData.zones.codes.forEach((_, i) =>
+            densityRgba(commute ? commuteDensity(i) : jobDensity(jobCategory, i), zoneColours, (i + 1) * 4, stops));
+    }
+
+    const loadJobs = once(() => Promise.all([
+        loadBlockManifest(JOBS_URL, "Jobs data"),
+        fetchJson(new URL("zones.json", JOBS_URL), "Jobs by zone"),
+    ]).then(([manifest, zones]) => {
+        jobsData = { manifest, zones, layers: blockLayers(manifest, JOBS_ATTRIBUTION) };
+        jobSelect.innerHTML = manifest.categories.map(c =>
+            `<option value="${escapeHtml(c.key)}">${escapeHtml(c.label)}</option>`).join("");
+        setJobCategory(jobCategory);
+        return jobsData;
+    }));
+
+    const jobSelect = L.DomUtil.create("select", "form-select form-select-sm job-select");
+    jobSelect.setAttribute("aria-label", "Kind of jobs");
+    jobSelect.addEventListener("change", e => {
+        e.stopPropagation(); // not a choice of colouring
+        setJobCategory(jobSelect.value);
+        saveSetting(JOBS_STORAGE_KEY, jobCategory);
+        history.replaceState(null, "", modeHash());
+        info.hide();
+        renderLegend();
+    });
+
+    // Before the data has loaded this only notes the choice, which loading then applies.
+    function setJobCategory(key) {
+        jobCategory = key;
+        if (!jobsData) return;
+        if (!Object.hasOwn(jobsData.zones.jobs, key)) jobCategory = "all";
+        jobSelect.value = jobCategory;
+        if (!jobsData.layers.some(layer => map.hasLayer(layer))) return; // coloured when shown
+        colourZones();
+        jobsData.layers.forEach(layer => { if (map.hasLayer(layer)) layer.redraw(); });
+    }
+
+    function onJobsMouseMove(e) {
+        if (!jobsData) return;
+        const { value } = blockAt(jobsData.manifest, e.latlng);
+        if (!value) return info.hide();
+        const { manifest, zones } = jobsData;
+        const i = value - 1;
+        const density = jobDensity(jobCategory, i);
+        const rows = manifest.categories.map(({ key, label }) =>
+            `<tr${key === jobCategory ? ' class="zone-chosen"' : ""}><td>${escapeHtml(label)}</td><td>${fmt.format(zones.jobs[key][i])}</td></tr>`);
+        info.show(
+            `<strong>${fmt.format(Math.round(density))} jobs/km²</strong><br>${escapeHtml(zones.names[i])}` +
+            `<table class="zone-table">${rows.join("")}</table>` +
+            `<span class="text-muted">Rounded by ONS</span>`
+        );
+    }
+
+    function jobsLegend() {
+        const category = jobsData && jobsData.manifest.categories.find(c => c.key === jobCategory);
+        return `<div class="legend-title">Jobs per km², by workplace</div>` +
+            (category ? `<div class="legend-subtitle">${escapeHtml(category.label)}, ${jobsData.manifest.year}</div>` : "") +
+            densityScale(jobStopsFor(jobCategory), "160px") +
+            (category ? `<div class="legend-note zone-note">${escapeHtml(category.covers)}</div>` : "");
+    }
+
+    // ------------------------------------------------ commuting: homes and jobs together
+    // The likely commuters from the homes in each zone and to the jobs there, worked out by
+    // build_jobs: each end counts for more the more there is to travel to, or from, in reach.
+    const percent = (part, whole) => whole ? `${Math.round(100 * part / whole)}%` : "&ndash;";
+
+    function onCommuteMouseMove(e) {
+        if (!jobsData) return;
+        const { value } = blockAt(jobsData.manifest, e.latlng);
+        if (!value) return info.hide();
+        const { manifest, zones } = jobsData;
+        const i = value - 1;
+        const row = (label, count) => `<tr><td>${label}</td><td>${count}</td></tr>`;
+        const workers = zones.population[i] * manifest.workers_per_resident;
+        info.show(
+            `<strong>${fmt.format(Math.round(commuteDensity(i)))} likely commuters/km²</strong><br>${escapeHtml(zones.names[i])}` +
+            `<table class="zone-table">` +
+            row("Residents", fmt.format(zones.population[i])) +
+            row("Weight of homes", percent(zones.commuters_from[i], workers)) +
+            row("Jobs", fmt.format(zones.jobs.all[i])) +
+            row("Weight of jobs", percent(zones.commuters_to[i], zones.jobs.all[i])) +
+            `</table><span class="text-muted">Weights: what&rsquo;s in reach (typical: 50%)</span>`
+        );
+    }
+
+    function commuteLegend() {
+        return `<div class="legend-title">Likely commuters per km²</div>` +
+            `<div class="legend-subtitle">From homes and to jobs</div>` +
+            densityScale(COMMUTE_STOPS, "160px") +
+            `<div class="legend-note zone-note">Counts for more with more jobs or homes in reach, by how far people commute</div>`;
     }
 
     // ---------------------------------------------------------------- railways
@@ -1859,6 +2000,32 @@
     })();
 
     // ------------------------------------------------------------------- modes
+    // A colouring of the jobs data's zones.
+    function zonesMode(name, label, onMouseMove, legend) {
+        return {
+            label,
+            show() {
+                loadJobs()
+                    .then(({ layers }) => {
+                        if (currentMode !== name) return; // switched away while loading
+                        colourZones();
+                        layers.forEach(layer => layer.addTo(map));
+                        history.replaceState(null, "", modeHash()); // a link's category may not exist
+                        renderLegend();
+                    })
+                    .catch(err => {
+                        console.error(err);
+                        if (currentMode === name) info.show("Couldn't load the jobs data.");
+                    });
+            },
+            hide() {
+                loadJobs().then(({ layers }) => layers.forEach(layer => map.removeLayer(layer)), () => {});
+            },
+            onMouseMove,
+            legend,
+        };
+    }
+
     // Each colouring: its label in the picker, how to show and hide it, its hover readout and
     // its legend.
     const MODES = {
@@ -1887,6 +2054,8 @@
             onMouseMove: onOutputAreaMouseMove,
             legend: densityLegend,
         },
+        jobs: zonesMode("jobs", "Jobs (where people work)", onJobsMouseMove, jobsLegend),
+        commute: zonesMode("commute", "Commuting (homes and jobs)", onCommuteMouseMove, commuteLegend),
         elevation: {
             label: "Height above sea level",
             show() {
@@ -1911,11 +2080,21 @@
         else legend.hide();
     }
 
-    radioPicker("Colour map by", "colouring",
+    const modePicker = radioPicker("Colour map by", "colouring",
         Object.fromEntries(Object.entries(MODES).map(([name, mode]) => [name, mode.label])), name => setMode(name));
+    // The kinds of jobs are chosen under their own colouring, while it's on.
+    modePicker.getContainer().querySelector("#map-colouring-jobs").parentElement.after(jobSelect);
     railways.addControl();
 
-    function setMode(name) {
+    // The #part of the URL: the colouring, and for jobs their category, e.g. #jobs-shopping.
+    function modeHash() {
+        if (currentMode === "none") return location.pathname + location.search;
+        return `#${currentMode}${currentMode === "jobs" && jobCategory !== "all" ? `-${jobCategory}` : ""}`;
+    }
+
+    // Shows a colouring by its name, or the #part of a URL.
+    function setMode(choice) {
+        let [name, category] = choice.split("-");
         if (!Object.hasOwn(MODES, name)) name = "none";
         const previous = MODES[currentMode];
         previous.hide();
@@ -1923,7 +2102,12 @@
         currentMode = name;
         const mode = MODES[name];
         saveSetting(STORAGE_KEY, name);
-        history.replaceState(null, "", name === "none" ? location.pathname + location.search : `#${name}`);
+        if (name === "jobs" && category) {
+            setJobCategory(category);
+            saveSetting(JOBS_STORAGE_KEY, jobCategory);
+        }
+        history.replaceState(null, "", modeHash());
+        jobSelect.style.display = name === "jobs" ? "" : "none";
         document.getElementById(`map-colouring-${name}`).checked = true;
 
         info.hide();
@@ -1944,10 +2128,9 @@
 
     // Follow edits to the #mode part of the URL (e.g. a pasted link while the page is open).
     window.addEventListener("hashchange", () => {
-        const name = location.hash.slice(1) || "none";
-        if (name !== currentMode) setMode(name);
+        if (location.hash !== (currentMode === "none" ? "" : modeHash())) setMode(location.hash.slice(1) || "none");
     });
 
-    // A link like /#density or /#elevation wins over the remembered choice.
+    // A link like /#density, /#jobs-shopping or /#elevation wins over the remembered choice.
     setMode(location.hash.slice(1) || loadSetting(STORAGE_KEY) || "none");
 })();

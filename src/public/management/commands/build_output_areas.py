@@ -95,10 +95,13 @@ def signed_area(ring):
 
 
 class Area:
-    __slots__ = ("code", "density", "population", "rings", "bbox", "size")
+    # zone_code and zone are the larger zone it's in and that zone's number, for build_jobs.
+    __slots__ = ("code", "density", "population", "rings", "bbox", "size", "zone_code", "zone")
 
-    def __init__(self, code, density, population, rings):
+    def __init__(self, code, density, population, rings, zone_code=None):
         self.code = code
+        self.zone_code = zone_code
+        self.zone = None
         self.density = density
         self.population = population
         # (flat [e, n, e, n, ...] array in BNG metres, is_outer). Clockwise rings are outer
@@ -108,6 +111,14 @@ class Area:
         ys = [min(r[1::2]) for r in rings] + [max(r[1::2]) for r in rings]
         self.bbox = (min(xs), min(ys), max(xs), max(ys))
         self.size = (self.bbox[2] - self.bbox[0]) * (self.bbox[3] - self.bbox[1])
+
+    def land_area(self):
+        """Square metres inside the boundary (holes run the other way, so they subtract)."""
+        return -sum(signed_area(ring) for ring, _ in self.rings)
+
+    def middle(self):
+        """(easting, northing) of the middle of its bounding box: near enough, being so small."""
+        return (self.bbox[0] + self.bbox[2]) / 2, (self.bbox[1] + self.bbox[3]) / 2
 
 
 class Command(BaseCommand):
@@ -121,12 +132,7 @@ class Command(BaseCommand):
         if cache_dir:
             self.stdout.write(f"Caching downloads in {cache_dir}")
         with nullcontext(cache_dir) if cache_dir else tempfile.TemporaryDirectory(prefix="railmaker-oa-") as folder:
-            # England & Wales and Scotland come from different sites: fetch them side by side.
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                england_wales = pool.submit(self.load_england_wales, Path(folder))
-                scotland = pool.submit(self.load_scotland, Path(folder))
-                ew_areas, ew_year = england_wales.result()
-                scotland_areas, scotland_year = scotland.result()
+            ew_areas, ew_year, scotland_areas, scotland_year = self.load_areas(Path(folder))
 
         areas = ew_areas + scotland_areas
         census = {
@@ -135,25 +141,20 @@ class Command(BaseCommand):
             "S": {"name": f"Scotland's Census {scotland_year}", "year": int(scotland_year)},
         }
 
-        if OUTPUT_DIR.exists():
-            shutil.rmtree(OUTPUT_DIR)
-        levels = []
-        for folder, cell_size, block_size, kind, min_zoom in LEVELS:
-            self.stdout.write(f"Rasterising {len(areas):,} output areas at {cell_size} m...")
-            blocks = self.write_level(areas, OUTPUT_DIR / folder, cell_size, block_size, kind)
-            levels.append({
-                "folder": folder,
-                "kind": kind,
-                "cell_size": cell_size,
-                "block_size": block_size,
-                "min_zoom": min_zoom,
-                "blocks": blocks,
-            })
+        levels = self.write_levels(areas, OUTPUT_DIR)
         (OUTPUT_DIR / "index.json").write_text(json.dumps({
             "crs": "EPSG:27700",
             "levels": levels,
             "census": census,
         }, separators=(",", ":")), encoding="utf-8")
+
+    def load_areas(self, cache):
+        """Returns (England & Wales areas, their census year, Scottish areas, their census year)."""
+        # They come from different sites: fetch them side by side.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            england_wales = pool.submit(self.load_england_wales, cache)
+            scotland = pool.submit(self.load_scotland, cache)
+            return *england_wales.result(), *scotland.result()
 
     # ------------------------------------------------------------ England & Wales
     def load_england_wales(self, cache):
@@ -161,6 +162,7 @@ class Command(BaseCommand):
         service, query_url, layer, match = latest_arcgis_service(EW_BOUNDARY_SERVICE, "England & Wales output areas")
         year = match.group("year")
         code_field = field_matching(layer, r"OA\d{2}CD", "output area code")
+        zone_field = field_matching(layer, r"LSOA\d{2}CD", "LSOA code")
         order_field = layer.get("objectIdField") or "FID"
         self.stdout.write(f"England & Wales: boundaries {service}, Census {year} tables...")
 
@@ -174,7 +176,7 @@ class Command(BaseCommand):
         def fetch_page(page):
             params = {
                 "where": "1=1",
-                "outFields": code_field,
+                "outFields": f"{code_field},{zone_field}",
                 "outSR": "27700",
                 "geometryPrecision": "1",
                 "orderByFields": order_field,
@@ -182,7 +184,7 @@ class Command(BaseCommand):
                 "resultRecordCount": EW_PAGE_SIZE,
                 "f": "json",
             }
-            return download(query_url, cache / "ew" / service / f"page_{page:04d}.json", params)
+            return download(query_url, cache / "ew-zones" / service / f"page_{page:04d}.json", params)
 
         with ThreadPoolExecutor(max_workers=6) as pool:
             paths = list(pool.map(fetch_page, range(pages)))
@@ -200,7 +202,7 @@ class Command(BaseCommand):
                     missing += 1
                     continue
                 rings = [array("d", (c for point in ring for c in point[:2])) for ring in feature["geometry"]["rings"]]
-                areas.append(Area(code, density[code], population[code], rings))
+                areas.append(Area(code, density[code], population[code], rings, feature["attributes"][zone_field]))
         if len(areas) < count * 0.99:
             raise CommandError(f"Only {len(areas):,} of {count:,} England & Wales areas loaded.")
         self.stdout.write(f"England & Wales: {len(areas):,} areas ({missing} without census data skipped).")
@@ -264,14 +266,38 @@ class Command(BaseCommand):
         return areas, match.group(1)
 
     # ------------------------------------------------------------------ rasterise
+    def write_levels(self, areas, out_dir, kind=None):
+        """Write every level of blocks to out_dir, replacing what's there, each of its own kind
+        unless one is given. Returns the levels for the manifest."""
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
+        levels = []
+        for folder, cell_size, block_size, level_kind, min_zoom in LEVELS:
+            self.stdout.write(f"Rasterising {len(areas):,} output areas at {cell_size} m...")
+            blocks = self.write_level(areas, out_dir / folder, cell_size, block_size, kind or level_kind)
+            levels.append({
+                "folder": folder,
+                "kind": kind or level_kind,
+                "cell_size": cell_size,
+                "block_size": block_size,
+                "min_zoom": min_zoom,
+                "blocks": blocks,
+            })
+        return levels
+
     def write_level(self, areas, out_dir, cell_size, block_size, kind):
         """Rasterise every area at cell_size metres into block_size blocks in out_dir.
 
         kind "areas": pixels hold block-local area numbers, plus a JSON of area details.
         kind "density": pixels hold the area's density directly (overview levels).
+        kind "zones": pixels hold the number of the zone the area is in (for build_jobs).
         Returns the keys of the blocks written.
         """
         block_px = block_size // cell_size
+        # The outline guarantees tiny areas get at least a pixel. Overviews sample each cell's
+        # centre instead, like the map does when zoomed out, so tiny areas aren't blown up to a
+        # whole cell.
+        outlined = cell_size == LEVELS[0][1]
         blocks = {}
         for index, area in enumerate(areas):
             x0, y0, x1, y1 = area.bbox
@@ -298,6 +324,8 @@ class Command(BaseCommand):
                 area = areas[i]
                 if kind == "areas":
                     value = len(used) + 1
+                elif kind == "zones":
+                    value = area.zone
                 else:
                     value = min(65535, max(1, round(area.density)))
                 drawn = False
@@ -308,13 +336,7 @@ class Command(BaseCommand):
                         for k in range(0, len(ring), 2)
                     ]
                     if is_outer:
-                        if kind == "areas":
-                            # The outline guarantees tiny areas get at least a pixel.
-                            draw.polygon(points, fill=value, outline=value)
-                        else:
-                            # Overviews sample each cell's centre, like the map does when
-                            # zoomed out, so tiny areas aren't blown up to a whole cell.
-                            draw.polygon(points, fill=value)
+                        draw.polygon(points, fill=value, outline=value if outlined else None)
                         drawn = True
                     else:  # hole
                         draw.polygon(points, fill=0)

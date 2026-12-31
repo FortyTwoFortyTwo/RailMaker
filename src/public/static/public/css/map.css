@@ -15,6 +15,15 @@ html, body { height: 100%; margin: 0; }
 .map-panel .legend-note { color: #666; font-size: 12px; margin-top: 4px; }
 .map-info { min-width: 160px; }
 
+/* Jobs: the category picker under its colouring, and jobs' and commuting's hover table */
+.job-select { margin: 2px 0 4px; }
+/* It's tall: beside the legend rather than on it, where it would cover the pickers */
+.map-info:has(.zone-table) { position: absolute; right: 240px; bottom: 26px; width: max-content; }
+.zone-note { max-width: 200px; }
+.zone-table { margin: 4px 0; width: 100%; }
+.zone-table td:last-child { text-align: right; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.zone-table .zone-chosen { font-weight: 600; }
+
 /* The base map is two MapLibre maps stacked in one pane. MapLibre's own CSS makes each
    container position: relative, which would lay the second one out below the first. */
 .leaflet-gl-layer { position: absolute; top: 0; left: 0; }
