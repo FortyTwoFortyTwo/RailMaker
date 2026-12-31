@@ -3,7 +3,7 @@
 from django.test import SimpleTestCase
 
 from public.map_data.stations import (
-    is_platform, match_stations, platform_count, platform_properties, station_properties,
+    is_platform, match_stations, platform_count, platform_layer, platform_properties, station_properties,
 )
 from public.management.commands.build_railways import platform_feature
 
@@ -79,6 +79,47 @@ class StationTests(SimpleTestCase):
         self.assertEqual(place(metro, name="Wimbledon", ref__crs="WIM", network="National Rail;London Underground"), "station")
         self.assertEqual(place(metro, name="Farringdon", ref__crs="ZFD", network="National Rail;London Underground"), "metro")
         self.assertEqual(place(self.LINE, name="Crewe", ref__crs="CRE"), "station")
+
+    def test_metro_stations_leave_out_main_lines_beside_them(self):
+        metro = ({"id": 2, "kind": "subway", "owner": "london_underground"}, self.LINE[1])
+        main = ({"id": 3, "kind": "rail", "owner": "network_rail"}, [[-0.01, 51.50006], [0.01, 51.50006]])  # ~7 m off
+        station = [("n1", {"railway": "station", "station": "subway", "name": "Westbourne Park"}, [0.0, 51.50005])]
+        # Between the two, nearer the main line; and another platform beside only the main line.
+        platforms = [(10, {"railway": "platform"}, [[-0.001, 51.50004], [0.001, 51.50004]]),
+                     (11, {"railway": "platform"}, [[-0.001, 51.50009], [0.001, 51.50009]])]
+        for mapped in ([], platforms[:1], platforms):
+            with self.subTest(platforms=len(mapped)):
+                stations, out = match_stations(station, mapped, [metro, main])
+                self.assertEqual(stations[0][2], [{"kind": "subway", "owner": "london_underground"}])
+                if mapped:
+                    self.assertEqual(out[0][0]["owner"], "london_underground")
+        # Metro trains on main-line tracks: those are its own.
+        [(props, _, variants)] = match_stations(station, platforms, [main])[0]
+        self.assertEqual((props["place"], variants), ("metro", [{"kind": "rail", "owner": "network_rail"}]))
+
+    def test_train_platforms_go_with_a_shared_metro_station(self):
+        def station_of_platform(**tags):
+            _, [(props, _)] = match_stations([
+                ("n1", {"railway": "station", "name": "Moorgate", "station": "subway", **tags}, [0.0, 51.5]),
+                ("n2", {"railway": "station", "name": "Liverpool Street", "train": "yes"}, [0.004, 51.5]),
+            ], [(10, {"railway": "platform", "train": "yes"}, [[0.0, 51.50002], [0.002, 51.50002]])], [self.LINE])
+            return props["stn"]
+
+        self.assertEqual(station_of_platform(network="National Rail;London Underground", **{"ref:crs": "MOG"}), "Moorgate")
+        self.assertEqual(station_of_platform(network="London Underground"), "Liverpool Street")
+
+    def test_a_deep_platform_with_only_a_level(self):
+        for tags, layer in (({"level": "-9"}, -9), ({"level": "-1;-2"}, -2), ({"level": "0;-1"}, 0), ({"level": "1"}, 0),
+                            ({"level": "-9", "layer": "-3"}, -3), ({"level": "low"}, 0), ({}, 0)):
+            with self.subTest(tags=tags):
+                self.assertEqual(platform_layer(tags), layer)
+        deep = ({"id": 1, "kind": "rail", "owner": "tfl"}, self.LINE[1])
+        above = ({"id": 2, "kind": "rail", "owner": "network_rail"}, self.LINE[1])
+        [(_, _, variants)], [(props, _)] = match_stations(
+            [("n1", {"railway": "station", "name": "S"}, [0.0, 51.5])],
+            [(10, {"railway": "platform", "level": "-9"}, [[-0.001, 51.50002], [0.001, 51.50002]])],
+            [above, deep], {1: -4})
+        self.assertEqual((variants, props["owner"]), ([{"kind": "rail", "owner": "tfl"}], "tfl"))
 
     def test_a_station_mapped_twice_is_kept_once(self):
         stations, _ = match_stations([
