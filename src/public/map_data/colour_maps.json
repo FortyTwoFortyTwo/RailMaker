@@ -40,7 +40,7 @@
             "unit": "likely commuters",
             "data": ["jobs"],
             "count": ["jobs.commuters_from", "jobs.commuters_to"],
-            "stops": [0, 25, 100, 250, 1000, 2500, 5000, 10000, 25000, 100000],
+            "stops": [0, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000],
             "hover": {
                 "name": "jobs.names",
                 "rows": [
