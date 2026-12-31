@@ -5,7 +5,9 @@ them from its tracks:
   railway_categories.json: what values each can have and which tags give a way each one;
   the copied tags (name, ELR and so on), from railway_tags.json: kept as tagged.
 
-(Track counts and line speeds need parsing, so they're worked out in build_railways.)
+(Track counts, line speeds and opening years need parsing, so they're worked out in
+build_railways. The rules see a line's tags as _lifecycle.line_tags gives them: a closed or
+planned line's as if it were open, with its status in railmaker:status.)
 """
 
 import json
@@ -50,6 +52,8 @@ def load_categories(path=CATEGORIES_PATH):
       picker        false for one the map doesn't colour by, only names in hover
       hover         the hover row it's named in: infra or about; with hover_prefix (put before
                     its label) and hover_tag (a copied tag shown instead, where the way has it)
+    place is the odd one out: the kinds of place (stations, signal boxes, ...) the legend can
+    hide. Lines don't have it, so its values have no when; _lifecycle.place_of gives them.
     """
     categories = json.loads(path.read_text(encoding="utf-8"))
     for prop, c in categories.items():
@@ -145,9 +149,8 @@ CLASSIFIED = tuple(_RULES)
 # The properties the map's legend filters lines by (those it colours by), which stations and
 # platforms take from their tracks, so they're hidden with them: all but the per_track ones
 # (bridges and tunnels, track names), which a station doesn't share with its line.
-FILTERED_PROPS = ("mph", "route_tracks", *(prop for prop, c in CATEGORIES.items()
-                                           if c.get("picker") is not False and "values" in c and not c.get("per_track")))
-# The railway=* values read from the extract: those the kind category's rules name.
+FILTERED_PROPS = tuple(prop for prop, c in CATEGORIES.items() if c.get("picker") is not False and not c.get("per_track"))
+# The kinds of railway line there are in OSM (railway=*): those the kind category's rules name.
 RAILWAY_TAG_VALUES = tuple(test for v in CATEGORIES["kind"]["values"] for rule in v["when"]
                            for tag, test in rule.items() if tag == "railway")
 

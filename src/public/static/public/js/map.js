@@ -1064,19 +1064,31 @@
     // and platforms (see stationLayers), not track names either (carries "route"); and the
     // overview's own bridges and tunnels, only what they are (carries "struct"). The legend's
     // filters for a category leave alone what doesn't record it.
-    // [id, source, filter, from zoom, to zoom, width scale, only when colouring by, carries]
+    // Lines that aren't open have no sections, so they're drawn as mapped at every zoom:
+    // dashed and over the open ones if they're planned, dotted and under them if they're closed.
+    // [id, source, filter, from zoom, to zoom, width scale, only when colouring by, carries, dash]
     function railwayLayerGroups(manifest) {
         const detail = manifest.detail_min_zoom;
         const tracks = manifest.tracks_min_zoom;
         const isSection = ["==", ["get", "sec"], 1];
-        const isService = ["has", "service"];
+        const isFuture = ["in", ["get", "status"], ["literal", ["construction", "proposed"]]];
+        const isClosed = ["in", ["get", "status"], ["literal", ["disused", "abandoned", "razed"]]];
+        const isOpen = ["!", ["any", isFuture, isClosed]];
         // Platforms are in the detail blocks too, drawn by stationLayers.
-        const isTrack = ["all", ["!", isSection], ["!", isService], ["!", ["has", "pf"]]];
+        const isLine = ["!", ["has", "pf"]];
+        const isService = ["all", isOpen, ["has", "service"]];
+        const FUTURE_DASH = [2.5, 1.5];
+        const CLOSED_DASH = [1, 1.2];
+        const isTrack = ["all", isOpen, ["!", isSection], ["!", ["has", "service"]], isLine];
         return [
+            ["overview-closed", "overview", isClosed, undefined, detail, 1.3, undefined, "section", CLOSED_DASH],
+            ["detail-closed", "detail", ["all", isClosed, isLine], detail, undefined, 1.3, undefined, undefined, CLOSED_DASH],
             ["detail-service", "detail", isService, detail, undefined, 0.6],
             ["overview-sections", "overview", isSection, undefined, detail, 1, undefined, "section"],
             ["detail-sections", "detail", isSection, detail, tracks, 1, undefined, "section"],
             ["detail-tracks", "detail", isTrack, tracks, undefined, 1],
+            ["overview-future", "overview", isFuture, undefined, detail, 1.8, undefined, "section", FUTURE_DASH],
+            ["detail-future", "detail", ["all", isFuture, isLine], detail, undefined, 1.5, undefined, undefined, FUTURE_DASH],
             ["overview-structures", "overview", ["has", "st"], undefined, detail, 1.6, "struct", "struct"],
             ["detail-structures", "detail", ["all", isTrack, ["has", "struct"]], detail, tracks, 1.6, "struct"],
         ];
@@ -1090,6 +1102,8 @@
     // filters by from the track beside it, and each station comes once for each set of those
     // its lines have (the copies drawn on top of each other), so it shows while any of its
     // lines does. They record only what's about the route, not a single track (per_track).
+    // Metro and closed stations are drawn as stations, and tram stops, signal boxes, depots
+    // and turntables smaller, from places_min_zoom, each in its place's colour.
     function stationLayers(manifest) {
         const isPlatform = type => ["all", ["has", "pf"], ["==", ["geometry-type"], type]];
         const layer = (id, type, source, spec) => ({
@@ -1102,9 +1116,12 @@
             "text-field": ["get", "ref"], "text-font": ["Arial Bold"], "text-size": 11,
         };
         const numberPaint = { "text-color": "#333", "text-halo-color": "#fff", "text-halo-width": 1 };
+        const places = manifest.categories.place.values;
+        const isStation = ["in", ["get", "place"], ["literal", ["station", "metro", "closed"]]];
+        const placeColour = ["match", ["get", "place"], ...places.flatMap(v => [v.value, v.colour]), "#ffffff"];
         const dot = radius => ({
             "circle-radius": ["interpolate", ["linear"], ["zoom"], ...radius.flatMap(([z, r]) => [glZoom(z), r])],
-            "circle-color": "#ffffff",
+            "circle-color": placeColour,
             "circle-stroke-color": "#1a1a1a",
             "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], glZoom(6), 1, glZoom(14), 2],
         });
@@ -1136,12 +1153,20 @@
                 filter: ["all", isPlatform("LineString"), ["has", "ref"]], minzoom: platforms + 1,
                 layout: { ...numbers, "symbol-placement": "line-center" }, paint: numberPaint,
             }),
+            layer("places-dot", "circle", "stations", {
+                filter: ["!", isStation], minzoom: manifest.places_min_zoom,
+                paint: dot([[12, 2.5], [14, 4], [18, 6]]),
+            }),
+            layer("places-name", "symbol", "stations", {
+                filter: ["all", ["!", isStation], ["has", "name"]], minzoom: manifest.place_names_min_zoom,
+                layout: names, paint: namePaint,
+            }),
             layer("stations-dot", "circle", "stations", {
-                minzoom: manifest.stations_min_zoom,
+                filter: isStation, minzoom: manifest.stations_min_zoom,
                 paint: dot([[10, 3], [12, 4], [16, 6], [18, 8]]),
             }),
             layer("stations-name", "symbol", "stations", {
-                filter: ["has", "name"], minzoom: manifest.station_names_min_zoom, layout: names, paint: namePaint,
+                filter: ["all", isStation, ["has", "name"]], minzoom: manifest.station_names_min_zoom, layout: names, paint: namePaint,
             }),
         ];
         return [under, over];
@@ -1150,10 +1175,10 @@
     // Outlines first, under every line, so an outline never covers the line next to it.
     function railwayLayers(manifest, colouring) {
         const groups = railwayLayerGroups(manifest);
-        const layer = ([id, source, filter, minzoom, maxzoom, , only, carries], suffix, paint) => {
+        const layer = ([id, source, filter, minzoom, maxzoom, , only, carries, dash], suffix, paint) => {
             const l = {
                 id: `${id}-${suffix}`, type: "line", source, paint, metadata: { only, carries },
-                layout: { "line-cap": only ? "butt" : "round", "line-join": "round", visibility: only ? "none" : "visible" },
+                layout: { "line-cap": only || dash ? "butt" : "round", "line-join": "round", visibility: only ? "none" : "visible" },
             };
             if (filter) l.filter = filter;
             if (minzoom !== undefined) l.minzoom = glZoom(minzoom);
@@ -1164,10 +1189,12 @@
         return [
             ...under,
             ...groups.map(g => layer(g, "casing", {
-                "line-color": "#1a1a1a", "line-opacity": 0.75, "line-width": railwayWidth(g[5], 1),
+                // White under a dashed line, showing through its gaps.
+                "line-color": g[8] ? "#ffffff" : "#1a1a1a", "line-opacity": 0.75, "line-width": railwayWidth(g[5], 1),
             })),
             ...groups.map(g => {
                 const l = layer(g, "line", { "line-color": colouring.colour, "line-width": railwayWidth(g[5]) });
+                if (g[8]) l.paint["line-dasharray"] = g[8];
                 l.layout["line-sort-key"] = colouring.sortKey;
                 return l;
             }),
@@ -1190,7 +1217,7 @@
         let labels = {};      // category property -> value -> its entry, for hover
         let layers = [];      // every layer, and the ids of the coloured lines (not outlines)
         let lineIds = [];
-        const STATION_HOVER_LAYERS = ["stations-dot", "platforms-fill", "platforms-edge"]; // found before lines
+        const STATION_HOVER_LAYERS = ["stations-dot", "places-dot", "platforms-fill", "platforms-edge"]; // found before lines
         let generation = 0;   // which view the latest block request was for
         let shownKeys = "";   // the blocks in the detail source now
         const blockCache = new LruCache(RAILWAY_BLOCK_CACHE_LIMIT);
@@ -1342,12 +1369,29 @@
             const f = filters[name];
             return f && typeof f === "object" && !Array.isArray(f) ? f : colourings[name].defaults;
         };
-        function setStates(states) {
-            filters[colouring] = states;
+        // The places hidden by their own rows at the foot of every legend: { place: "hide" }.
+        const PLACES_KEY = "places";
+        const hiddenPlaces = () => {
+            const f = filters[PLACES_KEY];
+            return index.categories.place.values.map(v => v.value).filter(v => f && f[v] === "hide");
+        };
+        // Saves the filters and shows them on the map and legend.
+        function filtersChanged() {
             saveSetting(RAILWAYS_FILTER_STORAGE_KEY, JSON.stringify(filters));
             styleReady.then(applyFilter);
             lineInfo.hide();
             renderRailwayLegend();
+        }
+        function togglePlace(place) {
+            const states = Object.fromEntries(hiddenPlaces().map(v => [v, "hide"]));
+            if (states[place]) delete states[place];
+            else states[place] = "hide";
+            filters[PLACES_KEY] = states;
+            filtersChanged();
+        }
+        function setStates(states) {
+            filters[colouring] = states;
+            filtersChanged();
             markFilteredInPicker();
         }
 
@@ -1396,8 +1440,13 @@
             const extras = Object.entries(colourings)
                 .map(([name, c]) => [name, railwayRowFilter(c, statesOf(name))])
                 .filter(([, f]) => f);
+            const hidden = hiddenPlaces();
+            // Platforms have their station's place, so they're hidden with it.
+            const placeFilter = l => (hidden.length && (l.source === "stations" || l.id.startsWith("platforms-"))
+                ? ["!", ["in", ["get", "place"], ["literal", hidden]]] : null);
             for (const l of layers) {
-                const parts = [l.filter, ...extras.filter(([name]) => records(l, name)).map(([, f]) => f)].filter(Boolean);
+                const parts = [l.filter, ...extras.filter(([name]) => records(l, name)).map(([, f]) => f), placeFilter(l)]
+                    .filter(f => f !== null && f !== undefined);
                 gl.setFilter(l.id, parts.length > 1 ? ["all", ...parts] : parts[0] || null);
             }
         }
@@ -1439,9 +1488,17 @@
             const zoom = map.getZoom();
             if (zoom < index.detail_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for sidings and yards</div>`;
             else if (zoom < index.tracks_min_zoom) html += `<div class="legend-note">One line per route &middot; zoom in for each track</div>`;
-            const stations = zoom < index.stations_min_zoom ? "Zoom in for stations"
-                : zoom < index.platforms_min_zoom ? "Stations &middot; zoom in for platforms" : "Stations and platforms";
-            html += `<div class="legend-note"><span class="station-swatch"></span>${stations}</div>`;
+            html += `<div class="legend-note">Dashed lines: planned &middot; dotted: closed</div>`;
+            const hidden = hiddenPlaces();
+            html += `<div class="legend-places">` + index.categories.place.values.map(v => {
+                const off = hidden.includes(v.value);
+                return `<div class="legend-row${off ? " legend-row-off" : ""}" role="button" tabindex="0" aria-pressed="${!off}"` +
+                    ` data-place-key="${escapeHtml(v.value)}"><span class="station-swatch" style="background:${v.colour}"></span>${v.label}</div>`;
+            }).join("") + `</div>`;
+            const more = zoom < index.stations_min_zoom ? "Zoom in for stations"
+                : zoom < index.places_min_zoom ? "Zoom in for tram stops, signal boxes and depots"
+                    : zoom < index.platforms_min_zoom ? "Zoom in for platforms" : "";
+            if (more) html += `<div class="legend-note">${more}</div>`;
             legendPanel.show(html);
             if (c.range) showRange(railwayRange(c, states));
         }
@@ -1574,13 +1631,18 @@
         const NEXT_STATE = { "": "only", only: "hide", hide: "" };
         function legendClick(target) {
             if (colouring === "off") return false;
+            const placeRow = target.closest("[data-place-key]");
+            if (placeRow) {
+                togglePlace(placeRow.dataset.placeKey);
+                return true;
+            }
             if (target.closest("[data-filter-reset]")) {
                 setStates({});
                 return true;
             }
             if (target.closest("[data-filter-reset-others]")) {
                 // Set to none, not forgotten, or their defaults would come back.
-                filters = Object.fromEntries(Object.keys(colourings).map(name => [name, name === colouring ? statesOf(name) : {}]));
+                for (const name of Object.keys(colourings)) if (name !== colouring) filters[name] = {};
                 setStates(statesOf(colouring));
                 return true;
             }
@@ -1600,12 +1662,14 @@
             if (legendClick(e.target)) e.preventDefault();
         });
         legendPanel.div.addEventListener("keydown", e => {
-            if ((e.key === "Enter" || e.key === " ") && e.target.closest("[data-filter-key]")) {
+            const row = e.target.closest("[data-filter-key], [data-place-key]");
+            if ((e.key === "Enter" || e.key === " ") && row) {
                 e.preventDefault();
-                const key = e.target.closest("[data-filter-key]").dataset.filterKey;
+                const { filterKey, placeKey } = row.dataset;
                 legendClick(e.target);
                 // The legend is redrawn: keep the keyboard on the same row.
-                const again = [...legendPanel.div.querySelectorAll("[data-filter-key]")].find(r => r.dataset.filterKey === key);
+                const again = [...legendPanel.div.querySelectorAll("[data-filter-key], [data-place-key]")]
+                    .find(r => r.dataset.filterKey === filterKey && r.dataset.placeKey === placeKey);
                 if (again) again.focus();
             }
         });
@@ -1650,10 +1714,27 @@
             }).filter(Boolean);
         }
 
+        // A line that isn't open: its status, then only what's recorded, as most isn't.
+        function describeNotOpen(p) {
+            const known = [
+                p.mph ? `${fmt.format(p.mph)} mph` : null,
+                p.elec && p.elec !== "none" ? label("elec", p.elec) : null,
+                p.struct ? label("struct", p.struct) : null,
+            ].filter(Boolean);
+            const dates = [p.opened ? `Opened ${p.opened}` : null, p.closed ? `Closed ${escapeHtml(p.closed)}` : null].filter(Boolean);
+            const about = [...hoverRow(p, "about"), p.elr ? `ELR ${escapeHtml(p.elr)}` : null, p.id ? `OSM way ${escapeHtml(p.id)}` : null];
+            return `<strong>${p.name ? escapeHtml(p.name) : "Unnamed line"}</strong><br>${label("status", p.status)}<br>` +
+                (known.length ? `${known.join(" &middot; ")}<br>` : "") +
+                (dates.length ? `${dates.join(" &middot; ")}<br>` : "") +
+                `<span class="text-muted">${about.filter(Boolean).join(" &middot; ")}</span>`;
+        }
+
         function describe(p) {
+            if (p.status && p.status !== "open") return describeNotOpen(p);
             // A route section's tracks can have different speeds: fast and slow lines.
             const speed = !p.mph ? "speed not recorded"
-                : p.mph_min ? `${fmt.format(p.mph_min)}–${fmt.format(p.mph)} mph` : `${fmt.format(p.mph)} mph`;
+                : (p.mph_min ? `${fmt.format(p.mph_min)}–${fmt.format(p.mph)} mph` : `${fmt.format(p.mph)} mph`)
+                    + (p.tilt ? ` (${fmt.format(p.tilt)} tilting)` : "");
             // The voltage tagged on this line, or else the usual one. (A mixed section's
             // voltage would be just one of its tracks'.)
             const e = labels.elec.get(p.elec) || { label: "Electrification not recorded" };
@@ -1668,7 +1749,9 @@
             const infra = hoverRow(p, "infra").join(" &middot; ");
             const ids = [
                 p.sec ? "Route section" : null,
+                p.opened ? `Opened ${p.opened}` : null,
                 p.elr ? `ELR ${escapeHtml(p.elr)}` : null,
+                p.lor ? `Route code ${escapeHtml(p.lor)}` : null,
                 p.id ? `OSM way ${escapeHtml(p.id)}` : null,
             ];
             return `<strong>${p.name ? escapeHtml(p.name) : "Unnamed line"}</strong><br>` +
@@ -1683,15 +1766,22 @@
         const STATION_KINDS = {
             rail: "Station", narrow_gauge: "Narrow gauge station",
             subway: "Underground / metro station", light_rail: "Light rail station",
+            tram: "Tram station", miniature: "Miniature railway station",
+            monorail: "Monorail station", funicular: "Funicular station",
+        };
+        const PLACE_NAMES = {
+            tram_stop: "Tram stop", closed: "Closed station",
+            signal_box: "Signal box", depot: "Depot or workshop", turntable: "Turntable",
         };
         const STEP_FREE = { yes: "Wheelchair accessible", limited: "Limited wheelchair access", no: "Not wheelchair accessible" };
 
         function describeStation(p) {
-            const kind = p.her ? "Heritage railway station" : STATION_KINDS[p.kind] || "Station";
+            const kind = PLACE_NAMES[p.place]
+                || (p.her ? "Heritage railway station" : STATION_KINDS[p.stn_kind] || "Station");
             const plats = p.plats ? ` &middot; ${fmt.format(p.plats)} platform${p.plats === 1 ? "" : "s"}` : "";
             const by = [p.operator, p.network && p.network !== p.operator ? p.network : null].filter(Boolean).map(escapeHtml);
             const about = [p.wc ? STEP_FREE[p.wc] : null, osmName(p.id)].filter(Boolean);
-            return `<strong>${p.name ? escapeHtml(p.name) : "Unnamed station"}</strong>${p.crs ? ` (${escapeHtml(p.crs)})` : ""}<br>` +
+            return `<strong>${p.name ? escapeHtml(p.name) : PLACE_NAMES[p.place] ? "Unnamed" : "Unnamed station"}</strong>${p.crs ? ` (${escapeHtml(p.crs)})` : ""}<br>` +
                 `${kind}${plats}<br>` +
                 (by.length ? `${by.join(" &middot; ")}<br>` : "") +
                 `<span class="text-muted">${about.join(" &middot; ")}</span>`;

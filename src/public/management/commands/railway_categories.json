@@ -32,6 +32,35 @@
             {"from": 7, "label": "7 or more", "colour": "#3f007d"}
         ]
     },
+    "status": {
+        "label": "Status",
+        "title": "Open, planned and closed lines",
+        "sections": "most",
+        "values": [
+            {"value": "open", "label": "Open", "colour": "#404040", "filter": "only", "when": [{"railmaker:status": "open"}]},
+            {"value": "construction", "label": "Under construction (HS2, ...)", "colour": "#ff7f0e", "when": [{"railmaker:status": "construction"}]},
+            {"value": "proposed", "label": "Proposed", "colour": "#e377c2", "when": [{"railmaker:status": "proposed"}]},
+            {"value": "disused", "label": "Disused (track mostly there)", "colour": "#1f77b4", "when": [{"railmaker:status": "disused"}]},
+            {"value": "abandoned", "label": "Closed (route traceable)", "colour": "#8c564b", "when": [{"railmaker:status": "abandoned"}]},
+            {"value": "razed", "label": "Closed (nothing left)", "colour": "#c49c94", "when": [{"railmaker:status": "razed"}]}
+        ]
+    },
+    "kind": {
+        "label": "Kind of railway",
+        "title": "Kind of railway",
+        "sections": "most",
+        "hover": "about",
+        "values": [
+            {"value": "rail", "label": "Railway", "colour": "#404040", "when": [{"railway": "rail"}]},
+            {"value": "light_rail", "label": "Light rail", "colour": "#17becf", "when": [{"railway": "light_rail"}]},
+            {"value": "subway", "label": "Underground / metro", "colour": "#1f77b4", "when": [{"railway": "subway"}]},
+            {"value": "tram", "label": "Tram", "colour": "#2ca02c", "when": [{"railway": "tram"}]},
+            {"value": "narrow_gauge", "label": "Narrow gauge", "colour": "#9467bd", "when": [{"railway": "narrow_gauge"}]},
+            {"value": "miniature", "label": "Miniature", "colour": "#e377c2", "when": [{"railway": "miniature"}]},
+            {"value": "monorail", "label": "Monorail", "colour": "#ff7f0e", "when": [{"railway": "monorail"}]},
+            {"value": "funicular", "label": "Funicular", "colour": "#d62728", "when": [{"railway": "funicular"}]}
+        ]
+    },
     "owner": {
         "label": "Operator",
         "title": "Infrastructure operator",
@@ -42,11 +71,14 @@
         "values": [
             {"value": "network_rail", "label": "Network Rail", "colour": "#1f77b4", "when": [{"operator": {"contains": ["network rail"]}}]},
             {"value": "hs1", "label": "HS1 (High Speed 1)", "colour": "#d62728", "when": [{"operator": {"contains": ["hs1", "high speed 1"]}}]},
+            {"value": "hs2", "label": "HS2 (High Speed 2)", "colour": "#1a237e", "when": [{"operator": {"contains": ["hs2", "high speed 2", "high speed two"]}}, {"railmaker:status": ["construction", "proposed"], "name": {"contains": ["hs2", "high speed 2", "high speed two"]}}]},
             {"value": "channel_tunnel", "label": "Channel Tunnel (Getlink)", "colour": "#8c564b", "when": [{"operator": {"contains": ["getlink", "eurotunnel"]}}]},
             {"value": "tfw", "label": "Transport for Wales", "colour": "#2ca02c", "when": [{"operator": {"contains": ["transport for wales"]}}]},
             {"value": "london_underground", "label": "London Underground", "colour": "#e377c2", "when": [{"operator": {"contains": ["london underground"]}}]},
             {"value": "tfl", "label": "Other TfL (DLR, Overground, ...)", "colour": "#17becf", "when": [{"operator": {"contains": ["transport for london", "docklands", "london overground", "tfl"]}}]},
-            {"value": "metro", "label": "Metro and light rail", "colour": "#ff7f0e", "when": [{"operator": {"contains": ["metrolink", "nexus", "metro", "strathclyde", "spt", "supertram", "tram"]}}]},
+            {"value": "metro", "label": "Metro, light rail and tram", "colour": "#ff7f0e", "when": [{"operator": {"contains": ["metrolink", "nexus", "metro", "strathclyde", "spt", "supertram", "tram"]}}, {"railway": "tram", "railmaker:status": "open"}]},
+            {"value": "leisure", "label": "Miniature, monorail and funicular", "colour": "#bcbd22", "filter": "hide", "when": [{"railway": ["miniature", "monorail", "funicular"], "railmaker:status": "open"}]},
+            {"value": "not_open", "label": "Not open (see Status)", "colour": "#8c8c5a", "when": [{"railmaker:status": ["construction", "proposed", "disused", "abandoned", "razed"]}]},
             {"value": "other", "label": "Other (mostly heritage railways)", "colour": "#9467bd", "filter": "hide", "when": [{"operator": "*"}]}
         ]
     },
@@ -84,8 +116,8 @@
         ]
     },
     "struct": {
-        "label": "Bridges and tunnels",
-        "title": "Bridges and tunnels",
+        "label": "Bridges, tunnels, earthworks",
+        "title": "Bridges, tunnels and earthworks",
         "missing": ["Neither", "#c8c8c8"],
         "per_track": true,
         "hover": "infra",
@@ -94,7 +126,9 @@
             {"value": "movable", "label": "Movable bridge", "colour": "#9467bd", "when": [{"bridge": "movable"}]},
             {"value": "bridge", "label": "Bridge", "colour": "#ff7f0e", "when": [{"bridge": true}]},
             {"value": "covered", "label": "Covered way", "colour": "#17becf", "when": [{"bridge": false, "tunnel": ["building_passage", "covered"]}, {"bridge": false, "tunnel": false, "covered": true}]},
-            {"value": "tunnel", "label": "Tunnel", "colour": "#1f77b4", "when": [{"bridge": false, "tunnel": true}]}
+            {"value": "tunnel", "label": "Tunnel", "colour": "#1f77b4", "when": [{"bridge": false, "tunnel": true}]},
+            {"value": "embankment", "label": "Embankment", "colour": "#8c564b", "when": [{"embankment": true}]},
+            {"value": "cutting", "label": "Cutting", "colour": "#2ca02c", "when": [{"cutting": true}]}
         ]
     },
     "line": {
@@ -127,6 +161,75 @@
             {"value": "one_way", "label": "One way", "colour": "#1f77b4", "when": [{"railway:preferred_direction": ["forward", "backward"]}]}
         ]
     },
+    "traffic": {
+        "label": "Passenger or freight",
+        "picker": false,
+        "title": "Traffic",
+        "sections": "most",
+        "hover": "about",
+        "values": [
+            {"value": "passenger", "label": "Passenger only", "colour": "#1f77b4", "when": [{"railway:traffic_mode": "passenger"}, {"railway:traffic_mode": false, "passenger": true, "freight": "no"}]},
+            {"value": "mixed", "label": "Passenger and freight", "colour": "#2ca02c", "when": [{"railway:traffic_mode": "mixed"}, {"railway:traffic_mode": false, "passenger": true, "freight": true}]},
+            {"value": "freight", "label": "Freight only", "colour": "#ff7f0e", "when": [{"railway:traffic_mode": "freight"}, {"railway:traffic_mode": false, "passenger": "no", "freight": true}]}
+        ]
+    },
+    "passenger": {
+        "label": "Passenger service",
+        "picker": false,
+        "title": "Passenger service",
+        "sections": "most",
+        "values": [
+            {"value": "national", "label": "Long distance", "colour": "#d62728", "when": [{"passenger": {"has": "national"}}]},
+            {"value": "regional", "label": "Regional", "colour": "#ff7f0e", "when": [{"passenger": {"has": "regional"}}]},
+            {"value": "local", "label": "Local and suburban", "colour": "#2ca02c", "when": [{"passenger": {"has": "local"}}, {"passenger": {"has": "suburban"}}, {"passenger": {"has": "urban"}}]},
+            {"value": "yes", "label": "Yes, type not recorded", "colour": "#1f77b4", "when": [{"passenger": "yes"}]},
+            {"value": "no", "label": "No passenger trains", "colour": "#404040", "when": [{"passenger": "no"}]}
+        ]
+    },
+    "opened": {
+        "label": "Year opened",
+        "picker": false,
+        "title": "Year opened",
+        "sections": "most",
+        "steps": [
+            {"from": 1700, "label": "Before 1840", "colour": "#440154"},
+            {"from": 1840, "label": "1840s", "colour": "#443983"},
+            {"from": 1850, "label": "1850–1869", "colour": "#31688e"},
+            {"from": 1870, "label": "1870–1899", "colour": "#21918c"},
+            {"from": 1900, "label": "1900–1947", "colour": "#35b779"},
+            {"from": 1948, "label": "1948–1993", "colour": "#90d743"},
+            {"from": 1994, "label": "1994 onwards", "colour": "#fde725"}
+        ]
+    },
+    "highspeed": {
+        "label": "High-speed lines",
+        "picker": false,
+        "title": "High-speed lines",
+        "sections": "most",
+        "values": [
+            {"value": "yes", "label": "High-speed", "colour": "#d62728", "when": [{"highspeed": true}]},
+            {"value": "no", "label": "Not high-speed", "colour": "#404040", "when": [{"highspeed": "no"}]}
+        ]
+    },
+    "tilt": {
+        "label": "Tilting train speed",
+        "picker": false,
+        "title": "Line speed for tilting trains",
+        "sections": "most",
+        "unit": "mph",
+        "stops": [[0, "#0d0887"], [25, "#5c01a6"], [50, "#9c179e"], [75, "#cc4778"], [100, "#ed7953"], [125, "#fdb42f"], [150, "#f0f921"]]
+    },
+    "elec_plan": {
+        "label": "Planned electrification",
+        "picker": false,
+        "title": "Planned electrification",
+        "sections": "most",
+        "hover": "infra",
+        "values": [
+            {"value": "construction", "label": "Being electrified", "colour": "#d62728", "when": [{"railmaker:status": "open", "construction:electrified": true}]},
+            {"value": "proposed", "label": "Electrification proposed", "colour": "#ff7f0e", "when": [{"railmaker:status": "open", "proposed:electrified": true}]}
+        ]
+    },
     "service": {
         "label": "Service track",
         "picker": false,
@@ -155,16 +258,17 @@
             {"value": "other", "label": "Other use", "when": [{"usage": true}]}
         ]
     },
-    "kind": {
-        "label": "Kind of railway",
+    "place": {
+        "label": "Places",
         "picker": false,
-        "sections": "most",
-        "hover": "about",
         "values": [
-            {"value": "rail", "label": "Railway", "when": [{"railway": "rail"}]},
-            {"value": "light_rail", "label": "Light rail", "when": [{"railway": "light_rail"}]},
-            {"value": "subway", "label": "Underground / metro", "when": [{"railway": "subway"}]},
-            {"value": "narrow_gauge", "label": "Narrow gauge", "when": [{"railway": "narrow_gauge"}]}
+            {"value": "station", "label": "Railway stations", "colour": "#ffffff"},
+            {"value": "metro", "label": "Metro stations", "colour": "#5b8def"},
+            {"value": "tram_stop", "label": "Tram stops", "colour": "#7bd389"},
+            {"value": "closed", "label": "Closed stations", "colour": "#a0a0a0"},
+            {"value": "signal_box", "label": "Signal boxes", "colour": "#e34a4a"},
+            {"value": "depot", "label": "Depots and workshops", "colour": "#ffd92f"},
+            {"value": "turntable", "label": "Turntables", "colour": "#b58ae0"}
         ]
     }
 }

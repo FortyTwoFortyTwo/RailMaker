@@ -5,7 +5,7 @@ lines side by side. This turns them into one centreline per route, cut into sect
 the number of tracks, the line speed or a cut category (electrification) changes.
 
 How:
-  1. Running lines (not sidings or yards) are grouped by route: by Engineer's Line Reference
+  1. Open running lines (not sidings or yards) are grouped by route: by Engineer's Line Reference
      (ELR, OSM ref) where tagged, else by name, else by area. A track without an ELR that
      runs beside tracks with one (a loop mapped without its ref) joins their group. Only tracks in one group are
      ever merged, so two different routes running side by side stay separate.
@@ -37,6 +37,7 @@ import math
 from collections import Counter, defaultdict
 
 from ._categories import CUT_CATEGORIES, cut_values, mode, section_values
+from ._lifecycle import is_open
 from ._parallel import parallel_map
 
 SAMPLE_M = 25.0
@@ -404,7 +405,7 @@ def _group_one(tracks):
 
 
 def group_tracks(railways, log=None):
-    """Route sections for the running lines among [(props, coords), ...].
+    """Route sections for the open running lines among [(props, coords), ...].
 
     Also gives each running track without a tagged route_tracks the count of the sections it
     runs along most. Returns ([(props, [[lon, lat], ...]), ...], pairs), where pairs counts
@@ -414,7 +415,7 @@ def group_tracks(railways, log=None):
     between worker processes (see parallel_map). The results come back in the routes' order,
     so they're the same either way.
     """
-    running = [(props, coords) for props, coords in railways if "service" not in props]
+    running = [(props, coords) for props, coords in railways if "service" not in props and is_open(props)]
     adopted = adopted_elrs(running)
     groups = defaultdict(list)
     for props, coords in running:

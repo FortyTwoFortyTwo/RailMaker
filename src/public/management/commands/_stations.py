@@ -1,13 +1,19 @@
-"""Railway stations and their platforms, from OpenStreetMap.
+"""Railway stations, their platforms and other railway places, from OpenStreetMap.
 
 Stations: nodes, or outlines (taken at their middle), tagged railway=station or
-railway=halt (a request stop). Tram stops are railway=tram_stop, so they're never read; a
-station is also left out if its station tag says it's for trams, funiculars or miniature
-railways, if it's tagged disused, or if none of the railways the map shows (see
-build_railways) passes within STATION_TRACK_M of it.
+railway=halt (a request stop), tram stops, closed stations, signal boxes, depots and
+turntables: whatever _lifecycle.place_of gives a place. An open one is left out if none
+of the open railways the map shows (see build_railways) passes within STATION_TRACK_M of it,
+and a closed one if an open station of its name is within REOPENED_M.
+
+A station takes its lines from the main railways (KEPT_APART's kinds aside), unless its tags
+say it's for one of those or there's nothing else there; a tram stop, from trams and light rail.
+A station of only the Underground, a metro or light rail is a "metro" place; one it shares with
+National Rail (Wimbledon, Sunderland) is a "station" (see is_metro_only).
 
 Each station's properties (see station_properties and match_stations):
   id      "n" or "w" and its OSM node or way id
+  place   what it is, one of the place category's values: station, metro, tram_stop, signal_box...
   name, crs (ref:crs, its three-letter code), operator, network: as tagged
   kind    the kind of railway (railway_categories.json's kind values): from its station tag
           (subway, light_rail), or else the nearest track's
@@ -20,7 +26,8 @@ tracks_beside), so not a line that passes, or tunnels under, without stopping. A
 no platforms mapped has the running lines (or else any tracks) within STATION_LINE_M of its
 nearest instead. Either way, only those of its own sort (heritage or not) where there are any. A
 station is written once for each different set of them its lines have, so the map shows it
-while any of its lines is shown (see station_variants).
+while any of its lines is shown (see station_variants). A closed station has only
+its own status (and kind, if tagged), so it's shown and hidden with lines of that status.
 
 Platforms: ways tagged railway=platform, or public_transport=platform for trains (train,
 subway or light_rail=yes); closed ways are outlines, others lines along the platform edge.
@@ -31,6 +38,7 @@ is one; a platform with no station near it (disused, mostly) is left out. Proper
   ref     its platform number(s) as tagged ("1", "2;3" for an island platform)
   name    as tagged, if it isn't just "Platform 1"
   stn     its station's name
+  place   and its station's place, so it's hidden with it
   cov     1 if it's covered
 and the filtered line properties of the track beside it (see tracks_beside; or else the
 nearest within PLATFORM_TRACK_M, or its station's first line), so it's hidden with that track.
@@ -40,11 +48,15 @@ import math
 import re
 from collections import defaultdict
 
-from ._categories import FILTERED_PROPS
+from ._categories import FILTERED_PROPS, classify
+from ._lifecycle import STATUS_TAG, is_open, is_yes, place_of
 from ._track_groups import metres_per_degree, point_segment
 
-STATION_TAG_VALUES = ("station", "halt")   # railway=* values read as stations
-SKIPPED_STATION_KINDS = {"tram", "funicular", "miniature", "monorail", "bus"}
+KEPT_APART = {"tram", "miniature", "monorail", "funicular"}  # kinds a main-line station isn't on
+TRAM_STOP_KINDS = {"tram", "light_rail"}
+METRO_KINDS = {"subway", "light_rail"}
+STOPS = ("station", "metro", "tram_stop")   # the places trains and trams stop, which have platforms
+REOPENED_M = 500.0            # a closed station this near an open one of its name is the same one
 STATION_TRACK_M = 250.0       # a station is kept only with one of the map's tracks this near
 PLATFORM_STATION_M = 400.0    # a platform goes with a station at most this far from it
 SAME_STATION_M = 300.0        # the same name and kind this near is one station mapped twice
@@ -69,42 +81,37 @@ def _cells(minx, miny, maxx, maxy):
             for gy in range(math.floor(miny / _CELL_M), math.floor(maxy / _CELL_M) + 1)]
 
 
-def _yes(value):
-    return value not in (None, "", "no")
-
-
 def is_platform(tags):
-    """Whether a way's tags make it a railway platform (not a bus or tram one)."""
-    if any(_yes(tags.get(k)) for k in ("disused", "abandoned")) or tags.get("disused:railway"):
+    """Whether a way's tags make it a railway or tram platform (not a bus one)."""
+    if any(is_yes(tags.get(k)) for k in ("disused", "abandoned")) or tags.get("disused:railway"):
         return False
     if tags.get("railway") == "platform":
         return True
     return tags.get("public_transport") == "platform" and any(
-        tags.get(k) == "yes" for k in ("train", "subway", "light_rail"))
+        tags.get(k) == "yes" for k in ("train", "subway", "light_rail", "tram"))
 
 
 def station_properties(osm_id, tags):
-    """The properties a station gets straight from its tags, or None for one the map leaves
-    out (for trams and the like, or disused). Its kind, heritage and platform count come later,
-    from what's around it (see match_stations)."""
-    if tags.get("railway") not in STATION_TAG_VALUES:
+    """The properties a station or other place gets straight from its tags, or None for one
+    the map leaves out. Its kind, heritage and platform count come later, from what's around
+    it (see match_stations)."""
+    place = place_of(tags)
+    if place is None or tags.get("station") == "bus":
         return None
-    if tags.get("station") in SKIPPED_STATION_KINDS or _yes(tags.get("disused")) or _yes(tags.get("abandoned")):
-        return None
-    props = {"id": osm_id}
+    props = {"id": osm_id, "place": place[0]}
     for prop, tag in (("name", "name"), ("crs", "ref:crs"), ("operator", "operator"), ("network", "network")):
         if tags.get(tag):
             props[prop] = tags[tag]
     if tags.get("wheelchair") in ("yes", "limited", "no"):
         props["wc"] = tags["wheelchair"]
-    if tags.get("usage") in HERITAGE_USAGE or _yes(tags.get("railway:preserved")):
+    if tags.get("usage") in HERITAGE_USAGE or is_yes(tags.get("railway:preserved")):
         props["her"] = 1
     return props
 
 
 def tagged_kind(tags):
     """The kind of railway a station's or platform's tags say it's for, or None."""
-    if tags.get("station") in ("subway", "light_rail"):
+    if tags.get("station") in ("subway", "light_rail", *KEPT_APART):
         return tags["station"]
     if tags.get("train") == "yes" or tags.get("station") == "train":
         return "rail"
@@ -123,7 +130,7 @@ def platform_properties(osm_id, tags):
     name = tags.get("name")
     if name and not re.fullmatch(r"(?i)platforms?\s*[\w;, &/-]*", name):
         props["name"] = name
-    if _yes(tags.get("covered")) or tags.get("shelter") == "yes":
+    if is_yes(tags.get("covered")) or tags.get("shelter") == "yes":
         props["cov"] = 1
     return props
 
@@ -253,6 +260,38 @@ def station_variants(near, heritage=False, reach=STATION_LINE_M):
     return variants
 
 
+def near_own_kind(near, props, tags):
+    """The tracks near a place (within(), nearest first) that may be its own: see the module's
+    description. Any of them for a signal box, depot or turntable."""
+    if props["place"] == "tram_stop":
+        return [n for n in near if n[1].get("kind") in TRAM_STOP_KINDS]
+    if props["place"] != "station":
+        return near
+    kind = tagged_kind(tags)
+    if kind in KEPT_APART:
+        return [n for n in near if n[1].get("kind") == kind] or near
+    return [n for n in near if n[1].get("kind") not in KEPT_APART] or near
+
+
+def is_metro_only(props):
+    """Whether an open station is only for the Underground, a metro or light rail, going by its
+    kind and as tagged: one shared with National Rail says so in its network, and has a
+    National Rail code. (Codes starting with Z are the Underground's and DLR's own.)"""
+    if props["place"] != "station" or props["kind"] not in METRO_KINDS:
+        return False
+    network = props.get("network", "")
+    shared = "National Rail" in network or "London Overground" in network
+    return not shared or props.get("crs", "Z").startswith("Z")
+
+
+def closed_values(tags):
+    """What the legend filters a closed station by: its status and kind."""
+    status = place_of(tags)[1]
+    values = {"status": status, "owner": classify("owner", {STATUS_TAG: status})}
+    kind = tagged_kind(tags)
+    return {**values, "kind": kind} if kind else values
+
+
 def _same_group(a, b):
     """Whether two kinds of railway are served by the same platforms: trains of either gauge,
     or each of the others alone."""
@@ -264,20 +303,21 @@ def match_stations(stations, platforms, railways, layers=None):
 
     stations: [(id, tags, [lon, lat]), ...]; platforms: [(way id, tags, coords), ...];
     railways: the map's tracks, [(properties, coords), ...]; layers: {way id: OSM layer} of
-    those not on layer 0.
+    those not on layer 0. Only open tracks count.
     Returns ([(properties, [lon, lat], [filtered line properties, ...]), ...], [(properties,
     coords), ...]).
     """
-    kept = []
+    railways = [line for line in railways if is_open(line[0])]
+    kept, closed = [], []
     for osm_id, tags, point in stations:
         props = station_properties(osm_id, tags)
         if props is not None:
-            kept.append((props, tags, point))
+            (closed if props["place"] == "closed" else kept).append((props, tags, point))
     tracks = _SegmentIndex(railways, [p for _, _, p in kept], STATION_TRACK_M)
 
     found = []
     for props, tags, point in kept:
-        near = tracks.within(*point)
+        near = near_own_kind(tracks.within(*point), props, tags)
         if not near:
             continue
         track = near[0][1]
@@ -292,6 +332,12 @@ def match_stations(stations, platforms, railways, layers=None):
             props["her"] = 1
         found.append((props, point, near))
     found = _without_repeats(found)
+    for props, _, _ in found:
+        if is_metro_only(props):
+            props["place"] = "metro"
+    places = [s for s in found if s[0]["place"] not in STOPS]
+    found = [s for s in found if s[0]["place"] in STOPS]
+    closed = _closed_stations(closed, found)
 
     # Each platform goes with the nearest station within reach, preferring one of its kind.
     grid = defaultdict(list)
@@ -305,7 +351,7 @@ def match_stations(stations, platforms, railways, layers=None):
     nearby = _SegmentIndex(railways, [middle(coords) for _, _, coords in platforms], PLATFORM_TRACK_M)
     for way_id, tags, coords in platforms:
         x, y = _xy(*middle(coords))
-        want = tagged_kind(tags)
+        want = tagged_kind(tags) or ("tram" if tags.get("tram") == "yes" else None)
         best = None
         r = PLATFORM_STATION_M
         for cell in _cells(x - r, y - r, x + r, y + r):
@@ -322,8 +368,9 @@ def match_stations(stations, platforms, railways, layers=None):
         station = best[1][0]
         beside = tracks_beside(edge_points(coords), layer_of(tags), edges, layers or {})
         # A tram stop's platform may go with the station it's outside, but not its trams.
-        if tags.get("tram") != "yes" or tagged_kind(tags):
-            lines[station["id"]] += beside
+        if station["place"] == "tram_stop" or tags.get("tram") != "yes" or tagged_kind(tags):
+            lines[station["id"]] += [n for n in beside
+                                     if n[1].get("kind") not in KEPT_APART or station["kind"] in KEPT_APART]
         matched.append((way_id, tags, coords, station, beside))
 
     found = [(props, point, station_variants(lines[props["id"]], bool(props.get("her")), BESIDE_M)
@@ -333,7 +380,7 @@ def match_stations(stations, platforms, railways, layers=None):
 
     out_platforms = []
     for way_id, tags, coords, station, beside in matched:
-        props = platform_properties(way_id, tags)
+        props = {**platform_properties(way_id, tags), "place": station["place"]}
         if station.get("name"):
             props["stn"] = station["name"]
         track = beside[0] if beside else nearby.nearest(*middle(coords))
@@ -345,17 +392,39 @@ def match_stations(stations, platforms, railways, layers=None):
         count = platform_count(by_station.get(props["id"], ()))
         if count:
             props["plats"] = count
-    return found, out_platforms
+    found += [(props, point, station_variants(near, is_heritage_line(near[0][1]))) for props, point, near in places]
+    return found + closed, out_platforms
+
+
+def _closed_stations(closed, stations):
+    """The closed stations for match_stations, from [(properties, tags, point), ...], without
+    those that are one of the open stations (reopened, or only their old building mapped
+    apart)."""
+    open_by_name = defaultdict(list)
+    for props, point, _ in stations:
+        if props.get("name"):
+            open_by_name[props["name"].lower()].append(_xy(*point))
+    out = []
+    for props, tags, point in closed:
+        x, y = _xy(*point)
+        if any(math.hypot(ox - x, oy - y) <= REOPENED_M for ox, oy in open_by_name.get(props.get("name", "").lower(), ())):
+            continue
+        values = closed_values(tags)
+        if "kind" in values:
+            props["kind"] = values["kind"]
+        out.append((props, point, [values]))
+    return _without_repeats(out)
 
 
 def _without_repeats(stations):
-    """The stations, without a second one of the same name and kind within SAME_STATION_M (a
-    station mapped as both a node and an outline, say). The one with most tags is kept."""
+    """The stations, without a second one of the same name, place and kind within
+    SAME_STATION_M (a station mapped as both a node and an outline, say, or a tram stop as one
+    for each way). The one with most tags is kept."""
     groups = defaultdict(list)
     for station in stations:
         props = station[0]
         if props.get("name"):
-            groups[props["name"], props["kind"]].append(station)
+            groups[props["name"], props["place"], props.get("kind")].append(station)
     dropped = set()
     for group in groups.values():
         group.sort(key=lambda s: (-len(s[0]), s[0]["id"]))

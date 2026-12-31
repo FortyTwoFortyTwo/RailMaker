@@ -3,10 +3,10 @@
 Source: the newest Great Britain extract of OpenStreetMap from Geofabrik
 (great-britain-latest.osm.pbf, ~2.2 GB, updated daily). © OpenStreetMap contributors, ODbL.
 
-Kept: ways whose railway tag is one the kind category names (in railway_categories.json:
-rail, light_rail, subway, narrow_gauge; so not disused, abandoned, construction or proposed
-lines, and not trams). In GB each track is usually mapped as its own way, so a way without
-a tracks tag counts as one track.
+Kept: ways whose railway tag is one the kind category names (in railway_categories.json: rail,
+light_rail, subway, tram and so on), and those under construction, proposed, disused or closed,
+which have a status saying so (see _lifecycle). In GB each track is usually mapped as its own
+way, so a way without a tracks tag counts as one track.
 
 Each line's OSM tags are turned into these properties (see railway_properties):
   id      OSM way id
@@ -17,12 +17,14 @@ Each line's OSM tags are turned into these properties (see railway_properties):
           is no help: it's also put on each track of a double-track line.) Where neither is
           tagged, a running line gets its route sections' measured count (group_tracks).
   mph     line speed in mph, or absent if not tagged (its colours: railway_categories.json)
-  the copied tags in railway_tags.json (name, elr, volts, track, operator), as tagged
+  tilt    the same for tilting trains, where it's higher
+  opened  the year it opened, where tagged
+  the copied tags in railway_tags.json (name, elr, volts, track, operator, ...), as tagged
   the categories in railway_categories.json (elec, owner, protection, lgauge, struct,
-          line, dir, kind, usage, service), each one of its values, or absent where not
+          line, dir, kind, usage, service, status, ...), each one of its values, or absent where not
           known. A way with a service is a siding, yard or the like; without, a running line.
 
-Route sections: the running lines' tracks are also grouped into one centreline per route,
+Route sections: the open running lines' tracks are also grouped into one centreline per route,
 cut into sections by track count, line speed and each "cut" category (electrification; see
 _track_groups). A section has tracks, route_tracks and mph, the copied tags and categories
 whose "sections" says how it gets them from its tracks (see _categories.section_values),
@@ -31,7 +33,8 @@ and also:
   mph_min the lowest line speed of its tracks, where they differ (mph is the highest)
   ways    the OSM way ids of its tracks, to tie edits to the tracks they were made on
 Its tracks and route_tracks are both the route's track count, so the map's width and colour
-expressions work the same for sections and tracks; elec may be "mixed".
+expressions work the same for sections and tracks; elec may be "mixed". Lines that aren't
+open aren't grouped: each is drawn as mapped, at every zoom.
 
 Stations and platforms: read from the same extract, and tied to each other and to the
 tracks in _stations (which describes their properties).
@@ -41,8 +44,10 @@ Output, in public/static/public/data/railways/:
                   browsers don't show ones cached from an earlier build), block size, the zooms detail blocks, tracks, stations, their
                   names and platforms are shown from, the blocks that exist, the source date,
                   and the categories for the map.
-  stations.geojson  Every station, as a point: once for each set of its lines' properties.
-  overview.geojson  The route sections, simplified for small scales, and the bridges and
+  stations.geojson  Every station and other place, as a point: once for each set of its lines'
+                  properties. Its own kind is stn_kind, as kind is one of its lines'.
+  overview.geojson  The route sections, simplified for small scales, the running lines that
+                  aren't open (their status isn't "open"), and the bridges and
                   tunnels of running lines at least OVERVIEW_STRUCT_MIN_M long (features with
                   st: 1 and a struct). To keep it small, sections with the same properties
                   in the same OVERVIEW_CELL_DEG square are merged into one MultiLineString,
@@ -76,9 +81,10 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from ._categories import CLASSIFIED, RAILWAY_TAG_VALUES, SECTION_PROPS, classify, copied_tags, map_categories
+from ._lifecycle import READ_KEYS, is_open, line_tags, place_of
 from ._parallel import parallel_map
 from ._sources import DATA_DIR, RAIL_CACHE_DIR, download
-from ._stations import STATION_TAG_VALUES, is_platform, layer_of, match_stations, middle
+from ._stations import is_platform, layer_of, match_stations, middle
 from ._track_groups import agreement, group_tracks, metres_per_degree, point_segment
 
 GB_EXTRACT_URL = "https://download.geofabrik.de/europe/great-britain-latest.osm.pbf"
@@ -97,9 +103,11 @@ DETAIL_MIN_ZOOM = 11        # the map uses the blocks from this zoom, the overvi
 TRACKS_MIN_ZOOM = 14        # and shows the tracks themselves, not route sections, from this one
 STATIONS_MIN_ZOOM = 10      # stations from this zoom
 STATION_NAMES_MIN_ZOOM = 12 # and their names from this one
+PLACES_MIN_ZOOM = 12        # tram stops, signal boxes, depots and turntables
+PLACE_NAMES_MIN_ZOOM = 14
 PLATFORMS_MIN_ZOOM = 15
 PLATFORM_COORD_DECIMALS = 6 # ~10 cm: platforms are only a few metres wide
-READ_FORMAT = 2             # what read_extract keeps; a change makes it read the extract again
+READ_FORMAT = 3             # what read_extract keeps; a change makes it read the extract again
 KMH_PER_MPH = 1.609344
 
 
@@ -139,8 +147,15 @@ def parse_route_tracks(passenger_lines, tracks):
     return _int_in(passenger_lines, 1, 30) or _int_in(tracks, 2, 30)
 
 
+def parse_year(value):
+    """The year of an OSM date ("1848", "1863-01-10", "~1850", "C19" -> None), or None."""
+    match = re.search(r"(?<!\d)(1[789]\d\d|20\d\d)(?!\d)", value or "")
+    return int(match.group(1)) if match else None
+
+
 def railway_properties(osm_id, tags):
     """The map's properties for one railway way, from its OSM tags (a dict)."""
+    tags = line_tags(tags) or tags
     # A way naming its track (railway:track_ref, "Up Main") is that one track, whatever its
     # tracks tag says: some carry the route's count there, and would be drawn as wide as it.
     tracks = 1 if tags.get("railway:track_ref") else parse_tracks(tags.get("tracks"))
@@ -151,6 +166,12 @@ def railway_properties(osm_id, tags):
         speed = max((s for s in speeds if s is not None), default=None)
     if speed is not None:
         props["mph"] = speed
+    tilt = parse_speed_mph(tags.get("maxspeed:tilting"))
+    if tilt is not None and tilt > (speed or 0):
+        props["tilt"] = tilt
+    opened = parse_year(tags.get("start_date"))
+    if opened is not None:
+        props["opened"] = opened
     route_tracks = parse_route_tracks(tags.get("passenger_lines"), tags.get("tracks"))
     if route_tracks is not None:
         props["route_tracks"] = route_tracks
@@ -257,24 +278,20 @@ def read_extract(pbf_path, log, cache=False):
 def _read(pbf_path, log):
     """{"ways", "platforms": [(id, tags, [[lon, lat], ...]), ...] for every railway way and
     platform with two or more located nodes, "stations": [(id, tags, [lon, lat]), ...] for
-    every station node or outline}. Ways first, noting the nodes they use, then those nodes,
-    so only theirs are held in memory; then the station nodes."""
+    every station or other place, node or outline}. Ways first, noting the nodes they use, then
+    those nodes, so only theirs are held in memory; then the station nodes."""
     import osmium  # only needed for building, so imported here
 
     ways, platforms, areas = [], [], []
     tracker = osmium.IdTracker()
-    way_filter = osmium.filter.TagFilter(
-        *(("railway", value) for value in (*RAILWAY_TAG_VALUES, "platform", *STATION_TAG_VALUES)),
-        ("public_transport", "platform"),
-    )
+    way_filter = osmium.filter.KeyFilter("public_transport", *READ_KEYS)
     for way in osmium.FileProcessor(str(pbf_path), osmium.osm.WAY).with_filter(way_filter):
         tags = {tag.k: tag.v for tag in way.tags}
-        railway = tags.get("railway")
-        if railway in RAILWAY_TAG_VALUES:
+        if line_tags(tags) is not None:
             found = ways
         elif is_platform(tags):
             found = platforms
-        elif railway in STATION_TAG_VALUES:
+        elif place_of(tags) is not None:
             found = areas
         else:
             continue
@@ -296,12 +313,12 @@ def _read(pbf_path, log):
         return out
 
     stations = [(f"w{osm_id}", tags, middle(coords)) for osm_id, tags, coords in located(areas)]
-    station_filter = osmium.filter.TagFilter(*(("railway", value) for value in STATION_TAG_VALUES))
+    station_filter = osmium.filter.KeyFilter(*READ_KEYS)
     for node in osmium.FileProcessor(str(pbf_path), osmium.osm.NODE).with_filter(station_filter):
-        if node.location.valid():
-            stations.append((f"n{node.id}", {tag.k: tag.v for tag in node.tags},
-                             [node.location.lon, node.location.lat]))
-    log(f"  {len(stations):,} stations")
+        tags = {tag.k: tag.v for tag in node.tags}
+        if node.location.valid() and place_of(tags) is not None:
+            stations.append((f"n{node.id}", tags, [node.location.lon, node.location.lat]))
+    log(f"  {len(stations):,} stations and other places")
     return {"ways": located(ways), "platforms": located(platforms), "stations": stations}
 
 
@@ -324,9 +341,9 @@ def line_length_m(coords):
 
 def _simplified(job):
     """(detail, coarse) for one line: its shape in the blocks, and in the overview, or None if
-    it isn't in the overview. job: (coords, "sec" for a section, "struct" for a bridge or
-    tunnel of a running line (in the overview if at least OVERVIEW_STRUCT_MIN_M long), or
-    None). A worker process's job (see parallel_map)."""
+    it isn't in the overview. job: (coords, "line" for a section or a line that isn't
+    open, "struct" for a bridge or tunnel of a running line (in the overview if at least
+    OVERVIEW_STRUCT_MIN_M long), or None). A worker process's job (see parallel_map)."""
     coords, overview = job
     detail = rounded(simplify(coords, DETAIL_TOLERANCE_M))
     if len(detail) < 2 or not overview or (overview == "struct" and line_length_m(detail) < OVERVIEW_STRUCT_MIN_M):
@@ -358,9 +375,17 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
     blocks = defaultdict(list)
     lines = [(props, coords, props["id"]) for props, coords in railways]
     lines += [(props, coords, -n) for n, (props, coords) in enumerate(sections, 1)]
-    # Sections and running lines' bridges and tunnels may go in the overview too.
-    jobs = [(coords, "sec" if props.get("sec") else "struct" if props.get("struct") and "service" not in props else None)
-            for props, coords, _ in lines]
+
+    # Sections go in the overview, with running lines that aren't open (which have none), and
+    # running lines' bridges and tunnels may.
+    def in_overview(props):
+        if "service" in props:
+            return None
+        if props.get("sec") or not is_open(props):
+            return "line"
+        return "struct" if props.get("struct") else None
+
+    jobs = [(coords, in_overview(props)) for props, coords, _ in lines]
     shapes = parallel_map(_simplified, jobs, PARALLEL_MIN_LINES)
     for (props, _, fid), (detail, coarse) in zip(lines, shapes):
         if len(detail) < 2:
@@ -369,7 +394,7 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
             blocks[key].append(feature(props, detail, fid=fid))
         if coarse is None:
             continue
-        if props.get("sec"):
+        if props.get("sec") or not is_open(props):
             shared = tuple((k, props[k]) for k in OVERVIEW_PROPS if k in props)
         else:
             shared = (("st", 1), ("struct", props["struct"]))
@@ -387,9 +412,14 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
     for key, features in blocks.items():
         write_geojson(tmp_dir / "blocks" / f"{key}.geojson", features)
     # Each station once for each different set of its lines' filtered properties (the same
-    # id), so the map shows it while any of its lines is shown.
+    # id), so the map shows it while any of its lines is shown. Its own kind is renamed, as
+    # its lines' take the name.
+    def station_feature(n, props, point, values):
+        own = {"stn_kind" if k == "kind" else k: v for k, v in props.items()}
+        return feature({**own, **values}, rounded([point])[0], "Point", fid=n)
+
     write_geojson(tmp_dir / "stations.geojson", [
-        feature({**props, **values}, rounded([point])[0], "Point", fid=n)
+        station_feature(n, props, point, values)
         for n, (props, point, variants) in enumerate(stations, 1) for values in variants])
     (tmp_dir / "index.json").write_text(json.dumps({
         "source": source,
@@ -399,6 +429,8 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
         "tracks_min_zoom": TRACKS_MIN_ZOOM,
         "stations_min_zoom": STATIONS_MIN_ZOOM,
         "station_names_min_zoom": STATION_NAMES_MIN_ZOOM,
+        "places_min_zoom": PLACES_MIN_ZOOM,
+        "place_names_min_zoom": PLACE_NAMES_MIN_ZOOM,
         "platforms_min_zoom": PLATFORMS_MIN_ZOOM,
         "blocks": sorted(blocks),
         "categories": map_categories(),

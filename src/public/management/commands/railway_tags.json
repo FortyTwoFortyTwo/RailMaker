@@ -3,5 +3,7 @@
     "elr": {"tag": "ref", "sections": "most"},
     "volts": {"tag": "voltage", "sections": "most"},
     "track": {"tag": "railway:track_ref"},
-    "operator": {"tag": "operator"}
+    "operator": {"tag": "operator"},
+    "lor": {"tag": "ref:lor", "sections": "most"},
+    "closed": {"tag": "end_date"}
 }

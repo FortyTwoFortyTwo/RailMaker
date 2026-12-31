@@ -58,6 +58,11 @@ html, body { height: 100%; margin: 0; }
 .gradient-dim[data-range-dim="to"] { top: 0; border-bottom: 2px solid #222; }
 .gradient-dim[data-range-dim="from"] { bottom: 0; border-top: 2px solid #222; }
 .legend-range { font-weight: 600; margin: 0 0 4px; }
+.map-legend .legend-places {
+    display: grid; grid-template-columns: auto auto; column-gap: 14px;
+    margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(0, 0, 0, 0.1); font-size: 12px;
+}
+.map-legend .legend-row-off .station-swatch { opacity: 0.3; }
 .map-legend .station-swatch {
     display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px;
     border: 2px solid #1a1a1a; border-radius: 50%; background: #fff;
