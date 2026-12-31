@@ -1,8 +1,9 @@
 // The height above sea level colouring, limited to Great Britain.
 
 import { layerGroup, map, mapEl, streetMapDrawn } from "./basemap.js";
+import { rgb } from "./colour-maps.js";
 import { gradientScale, info } from "./panels.js";
-import { TILE, fetchJson, fmt, fmtTenths, imagePixels, loadImage, once } from "./util.js";
+import { TILE, escapeHtml, fetchJson, fmt, fmtTenths, imagePixels, loadImage, once } from "./util.js";
 
 const GB_OUTLINE_URL = mapEl.dataset.gbOutlineUrl;
 
@@ -82,39 +83,25 @@ function gbMaskForTile(shapes, coords) {
 // Each tile is decoded in the browser and recoloured with our own ramp.
 const ELEVATION_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
 const ELEVATION_MAX_NATIVE_ZOOM = 15;
-const ELEVATION_STOPS = [
-    [-3, [0, 90, 90]], // below sea level, darkening on into teal: the Fens go down to about -2.75 m
-    [0, [26, 152, 80]],
-    [50, [145, 207, 96]],
-    [100, [217, 239, 139]],
-    [200, [254, 224, 139]],
-    [400, [252, 141, 89]],
-    [600, [215, 48, 39]],
-    [900, [140, 45, 4]],
-    [1345, [245, 245, 245]], // Ben Nevis
-];
 
-// Lookup table: one RGB entry per tenth of a metre from the bottom stop to the top one
-// (land below sea level spans only a few metres, so whole metres would band it).
-const ELEVATION_LUT_STEP = 10; // entries per metre
-const ELEVATION_MIN = ELEVATION_STOPS[0][0];
-const ELEVATION_LUT = (() => {
-    const max = ELEVATION_STOPS[ELEVATION_STOPS.length - 1][0];
-    const entries = (max - ELEVATION_MIN) * ELEVATION_LUT_STEP + 1;
+// A lookup table for a scale's stops ([[metres, [r, g, b]], ...]): one RGB entry per tenth of a
+// metre from the bottom stop to the top one (land below sea level spans only a few metres, so
+// whole metres would band it). indexOf(height) is where its entry starts.
+const LUT_STEP = 10; // entries per metre
+function rampOf(stops) {
+    const min = stops[0][0];
+    const entries = Math.round((stops[stops.length - 1][0] - min) * LUT_STEP) + 1;
     const lut = new Uint8ClampedArray(entries * 3);
     for (let e = 0, s = 0; e < entries; e++) {
-        const h = ELEVATION_MIN + e / ELEVATION_LUT_STEP;
-        while (s < ELEVATION_STOPS.length - 2 && h > ELEVATION_STOPS[s + 1][0]) s++;
-        const [h0, c0] = ELEVATION_STOPS[s];
-        const [h1, c1] = ELEVATION_STOPS[s + 1];
+        const h = min + e / LUT_STEP;
+        while (s < stops.length - 2 && h > stops[s + 1][0]) s++;
+        const [h0, c0] = stops[s];
+        const [h1, c1] = stops[s + 1];
         const t = (h - h0) / (h1 - h0);
         for (let k = 0; k < 3; k++) lut[e * 3 + k] = c0[k] + (c1[k] - c0[k]) * t;
     }
-    return lut;
-})();
-const ELEVATION_LUT_MAX = ELEVATION_LUT.length / 3 - 1;
-const elevationLutIndex = h =>
-    Math.max(0, Math.min(Math.round((h - ELEVATION_MIN) * ELEVATION_LUT_STEP), ELEVATION_LUT_MAX)) * 3;
+    return { lut, indexOf: h => Math.max(0, Math.min(Math.round((h - min) * LUT_STEP), entries - 1)) * 3 };
+}
 
 // Land below sea level (the Fens, the Somerset Levels) is coloured too. Heights
 // alone can't tell it from the sea (The Wash reads about -2 m, the Fens about -0.5 m), so
@@ -127,20 +114,20 @@ map.getPane("seaCover").style.zIndex = 210;
 map.getPane("seaCover").style.pointerEvents = "none";
 
 // Resolves with the sea's style, or null if the vector map isn't drawn.
-export const loadSeaStyle = once(() => streetMapDrawn.then(
+const loadSeaStyle = once(() => streetMapDrawn.then(
     style => ({ ...style, layers: style.layers.filter(layer => SEA_GROUPS.has(layerGroup(layer))) }),
     () => null,
 ));
 let seaCover = null;
 
 // isShown() says whether the elevation colours are still shown once the style has loaded.
-export function showSeaCover(isShown) {
+function showSeaCover(isShown) {
     loadSeaStyle().then(style => {
         if (!style || seaCover || !isShown()) return;
         seaCover = L.maplibreGL({ style, pane: "seaCover", attributionControl: false }).addTo(map);
     });
 }
-export function hideSeaCover() {
+function hideSeaCover() {
     if (seaCover) map.removeLayer(seaCover);
     seaCover = null;
 }
@@ -155,7 +142,7 @@ function seaAt(latlng) {
 const tileHeights = new Map(); // "x:y:z" -> Float32Array(TILE * TILE)
 const tileKey = c => `${c.x}:${c.y}:${c.z}`;
 
-function paintElevation(tile, img, mask, coords, seaCovered) {
+function paintElevation(tile, img, mask, coords, seaCovered, { lut, indexOf }) {
     const d = imagePixels(img); // a fresh copy, safe to recolour in place
     const heights = new Float32Array(TILE * TILE);
     for (let i = 0, p = 0; i < d.length; i += 4, p++) {
@@ -171,10 +158,10 @@ function paintElevation(tile, img, mask, coords, seaCovered) {
             continue;
         }
         // Below sea level is the land there, or the sea itself (which the sea cover hides).
-        const idx = elevationLutIndex(h);
-        d[i] = ELEVATION_LUT[idx];
-        d[i + 1] = ELEVATION_LUT[idx + 1];
-        d[i + 2] = ELEVATION_LUT[idx + 2];
+        const idx = indexOf(h);
+        d[i] = lut[idx];
+        d[i + 1] = lut[idx + 1];
+        d[i + 2] = lut[idx + 2];
         d[i + 3] = 255;
     }
     tile.getContext("2d").putImageData(new ImageData(d, TILE, TILE), 0, 0);
@@ -190,7 +177,7 @@ const ElevationLayer = L.GridLayer.extend({
                 const mask = gbMaskForTile(shapes, coords);
                 if (!mask) return done(null, tile); // outside GB: leave the tile empty, skip the download
                 return loadImage(L.Util.template(ELEVATION_URL, coords), { crossOrigin: true }).then(img => {
-                    paintElevation(tile, img, mask, coords, seaStyle !== null);
+                    paintElevation(tile, img, mask, coords, seaStyle !== null, this.options.ramp);
                     done(null, tile);
                 });
             })
@@ -198,13 +185,6 @@ const ElevationLayer = L.GridLayer.extend({
         return tile;
     },
 });
-
-export const elevationLayer = new ElevationLayer({
-    maxNativeZoom: ELEVATION_MAX_NATIVE_ZOOM,
-    opacity: 0.75,
-    attribution: 'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a> (Mapzen, AWS Open Data)',
-});
-elevationLayer.on("tileunload", e => tileHeights.delete(tileKey(e.coords)));
 
 function heightAt(latlng) {
     const z = Math.min(Math.round(map.getZoom()), ELEVATION_MAX_NATIVE_ZOOM);
@@ -216,7 +196,7 @@ function heightAt(latlng) {
     return heights[Math.floor(p.y - y * TILE) * TILE + Math.floor(p.x - x * TILE)];
 }
 
-export function onElevationMouseMove(e) {
+function onElevationMouseMove(e) {
     const h = heightAt(e.latlng);
     if (h === null || Number.isNaN(h)) return info.hide();
     if (h >= 0.5) return info.show(`<strong>${fmt.format(Math.round(h))} m</strong> above sea level`);
@@ -227,9 +207,37 @@ export function onElevationMouseMove(e) {
     info.show(`<strong>${fmtTenths.format(-h)} m</strong> below sea level`);
 }
 
-export function elevationLegend() {
-    // Without the sea cover, heights below sea level aren't drawn.
-    const stops = seaCover ? ELEVATION_STOPS : ELEVATION_STOPS.filter(([h]) => h >= 0);
-    return `<div class="legend-title">Height above sea level</div>` +
-        gradientScale(stops.map(([h, c]) => [`${fmt.format(h)} m`, `rgb(${c.join(",")})`]));
+// A colouring by height, from its entry in colour_maps.json. page has the colouring shown
+// (shown()), and changed(), for when its legend needs bringing up to date.
+export function elevationColouring(c, page) {
+    const stops = c.stops.map(([h, colour]) => [h, rgb(colour)]);
+    const layer = new ElevationLayer({
+        ramp: rampOf(stops),
+        maxNativeZoom: ELEVATION_MAX_NATIVE_ZOOM,
+        opacity: 0.75,
+        attribution: 'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a> (Mapzen, AWS Open Data)',
+    });
+    layer.on("tileunload", e => tileHeights.delete(tileKey(e.coords)));
+    const colouring = {
+        key: c.key,
+        label: c.label,
+        show() {
+            layer.addTo(map);
+            const isShown = () => page.shown() === colouring;
+            showSeaCover(isShown);
+            loadSeaStyle().then(() => { if (isShown()) page.changed(); });
+        },
+        hide() {
+            map.removeLayer(layer);
+            hideSeaCover();
+        },
+        onMouseMove: onElevationMouseMove,
+        legend() {
+            // Without the sea cover, heights below sea level aren't drawn.
+            const drawn = seaCover ? stops : stops.filter(([h]) => h >= 0);
+            return `<div class="legend-title">${escapeHtml(c.title)}</div>` +
+                gradientScale(drawn.map(([h, rgbs]) => [`${fmt.format(h)} m`, `rgb(${rgbs.join(",")})`]));
+        },
+    };
+    return colouring;
 }

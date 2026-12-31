@@ -25,6 +25,31 @@ class PageTests(TestCase):
         self.assertContains(response, "public/data/jobs/index.json")
         self.assertContains(response, "public/data/railways/index.json")
 
+    def test_home_page_includes_colour_maps(self):
+        response = self.client.get(reverse("public:index"))
+        self.assertContains(response, 'id="colour-maps"')
+        maps = response.context["colour_maps"]
+        keys = [c["key"] for c in maps["colourings"]]
+        self.assertEqual(len(keys), len(set(keys)))
+        colours = []
+        for c in maps["colourings"]:
+            with self.subTest(key=c["key"]):
+                self.assertRegex(c["key"], r"^[a-z_]+$")  # it's in links, before any hyphen
+                self.assertNotEqual(c["key"], "none")
+                self.assertIn(c["type"], ("areas", "elevation"))
+                scales = [c["stops"], *c.get("options", {}).get("stops", {}).values()]
+                if c["type"] == "elevation":
+                    scales = [[height for height, _ in c["stops"]]]
+                    colours += [colour for _, colour in c["stops"]]
+                for scale in scales:
+                    self.assertEqual(scale, sorted(set(scale)))
+        distance = maps["station_distance"]
+        self.assertIn(distance["default_gradient"], distance["gradients"])
+        colours += [colour for row in distance["colours"] for colour in row["ramp"]]
+        for colour in colours:
+            with self.subTest(colour=colour):
+                self.assertRegex(colour, r"^#[0-9a-f]{6}$")  # what colour-maps.js reads
+
     def test_hard_refresh_resets_railway_filters(self):
         url = reverse("public:index")
         self.assertNotContains(self.client.get(url), "data-reset-filters")

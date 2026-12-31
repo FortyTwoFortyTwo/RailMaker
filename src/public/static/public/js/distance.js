@@ -2,6 +2,7 @@
 // areas' colours for it: green close to a station, through yellow to red far from any, light
 // where there's little in the area and strong where there's a lot.
 
+import { COLOUR_MAPS, rgb } from "./colour-maps.js";
 import { kmAcross, placeAt } from "./places.js";
 import { shownStations } from "./railways.js";
 import { overWater } from "./water.js";
@@ -66,58 +67,29 @@ function nearestStation({ x, y }) {
 export const isNoStation = km => km === NO_STATION_KM;
 
 // ------------------------------------------------------------------ colours
-// The colours at some distances, each from the least in an area to the most, blended between
-// both ways: [km, km where it's densest, [light, middle, dark]]. The second distance is only
-// for the gradient that's stricter where it's dense.
-const DISTANCE_COLOURS = [
-    [0, 0, [[232, 245, 230], [49, 163, 84], [0, 60, 25]]],
-    [1, 0.25, [[241, 247, 222], [140, 184, 40], [58, 82, 0]]],
-    [2.5, 0.5, [[253, 248, 218], [235, 190, 20], [112, 78, 0]]],
-    [5, 0.75, [[254, 239, 222], [240, 125, 30], [118, 45, 0]]],
-    [10, 1, [[253, 230, 225], [222, 45, 38], [95, 0, 12]]],
-    [20, 1.6, [[246, 210, 206], [165, 15, 21], [62, 0, 8]]],
-    [40, 3, [[234, 188, 186], [103, 0, 13], [30, 0, 4]]],
-];
+const {
+    colours: DISTANCE_COLOURS, gradients: GRADIENTS, default_gradient: DEFAULT_GRADIENT,
+} = COLOUR_MAPS.station_distance;
+export { DEFAULT_GRADIENT, GRADIENTS };
+const DISTANCE_RAMPS = DISTANCE_COLOURS.map(({ ramp }) => ramp.map(rgb));
 
-// For the stricter gradient: raise these for less red outside the densest areas.
-const SPARSE_TIMES = 5;
-const DENSE_FROM = 0.3; // of the way up the scale: about 200 people per km²
-const DENSE_TO = 1.35;  // past the top (1), so nowhere is fully strict
-
-// The gradients to choose from: the label in the picker, the distances its legend marks, and
-// how far up the colours above the densest areas go (1 for all the way to dark).
-export const GRADIENTS = {
-    even: {
-        label: "Same distances everywhere",
-        ticks: DISTANCE_COLOURS.map(([km]) => km),
-        strongest: 1,
-        km: ([km]) => km,
-    },
-    // Red much closer to a station where there's a lot in an area: from SPARSE_TIMES the first
-    // distances to the second ones, by equal ratios, over the DENSE_FROM to DENSE_TO part of
-    // the scale up. It stops short of the darkest colours, so red in a dense area is a
-    // bright one.
-    dense: {
-        label: "Stricter where it's dense",
-        note: "Denser areas turn red closer to a station",
-        ticks: [0, 0.5, 1, 2.5, 5, 10, 40],
-        strongest: 0.7,
-        km: ([km, denseKm], strength) => {
-            const dense = Math.min(Math.max((strength - DENSE_FROM) / (DENSE_TO - DENSE_FROM), 0), 1);
-            return (km * SPARSE_TIMES) ** (1 - dense) * denseKm ** dense;
-        },
-    },
-};
+// How far from a station a gradient has one of the distances' colours, for a strength from
+// 0 to 1: the same for all, or less the denser it is (see stricter in colour-maps.js).
+function gradientKm({ stricter }, { km, dense_km: denseKm }, strength) {
+    if (!stricter) return km;
+    const dense = Math.min(Math.max((strength - stricter.from) / (stricter.to - stricter.from), 0), 1);
+    return (km * stricter.sparse_times) ** (1 - dense) * denseKm ** dense;
+}
 
 const blend = (from, to, t) => from.map((c, k) => c + (to[k] - c) * t);
 
 // A gradient's colours for a strength from 0 (light) to 1: [[km, [r, g, b]], ...].
 export function distanceColours(gradient, strength) {
-    return DISTANCE_COLOURS.map(row => {
-        const ramp = row[2];
+    return DISTANCE_COLOURS.map((row, r) => {
+        const ramp = DISTANCE_RAMPS[r];
         const at = strength * gradient.strongest * (ramp.length - 1);
         const i = Math.min(Math.floor(at), ramp.length - 2);
-        return [gradient.km(row, strength), blend(ramp[i], ramp[i + 1], at - i)];
+        return [gradientKm(gradient, row, strength), blend(ramp[i], ramp[i + 1], at - i)];
     });
 }
 

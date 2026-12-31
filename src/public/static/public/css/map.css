@@ -16,7 +16,7 @@ html, body { height: 100%; margin: 0; }
 .map-info { min-width: 160px; }
 
 /* Jobs: the category picker under its colouring, and jobs' and commuting's hover table */
-.job-select { margin: 2px 0 4px; }
+.option-select { margin: 2px 0 4px; }
 /* How distance from a station is coloured, in the areas' legend: as wide as the rest of it */
 .gradient-select { width: 0; min-width: 100%; font-size: 12px; }
 /* It's tall: beside the legend rather than on it, where it would cover the pickers */

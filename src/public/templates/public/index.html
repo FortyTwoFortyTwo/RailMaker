@@ -27,5 +27,6 @@
          data-jobs-url="{% static "public/data/jobs/index.json" %}"
          data-railways-url="{% static "public/data/railways/index.json" %}"{% if reset_filters %}
          data-reset-filters{% endif %}></div>
+    {{ colour_maps|json_script:"colour-maps" }}
     <script type="module" src="{% static "public/js/map.js" %}"></script>
 {% endblock %}

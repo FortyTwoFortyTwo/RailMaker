@@ -1,0 +1,89 @@
+{
+    "colourings": [
+        {
+            "key": "density",
+            "type": "areas",
+            "label": "Population density",
+            "title": "People per km²",
+            "unit": "people",
+            "count": ["zones.population"],
+            "output_areas": "density",
+            "stops": [0, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000],
+            "hover": {"total": true, "code": true}
+        },
+        {
+            "key": "jobs",
+            "type": "areas",
+            "label": "Jobs (where people work)",
+            "title": "Jobs per km², by workplace",
+            "subtitle": "{option.label}, {jobs.year}",
+            "note": "{option.covers}",
+            "unit": "jobs",
+            "data": ["jobs"],
+            "count": ["jobs.jobs.{option.key}"],
+            "stops": [0, 2.5, 10, 25, 100, 250, 1000, 2500, 10000, 25000],
+            "options": {
+                "label": "Kind of jobs",
+                "from": "jobs.categories",
+                "default": "all",
+                "stops": {"all": [0, 25, 100, 250, 1000, 2500, 10000, 25000, 100000, 250000]}
+            },
+            "hover": {"name": "jobs.names", "note": "Rounded by ONS"}
+        },
+        {
+            "key": "commute",
+            "type": "areas",
+            "label": "Commuting (homes and jobs)",
+            "title": "Likely commuters per km²",
+            "subtitle": "From homes and to jobs",
+            "note": "Counts for more with more jobs or homes in reach, by how far people commute. Trips under 1.5 km are left out",
+            "unit": "likely commuters",
+            "data": ["jobs"],
+            "count": ["jobs.commuters_from", "jobs.commuters_to"],
+            "stops": [0, 25, 100, 250, 1000, 2500, 5000, 10000, 25000, 100000],
+            "hover": {
+                "name": "jobs.names",
+                "rows": [
+                    {"label": "Residents", "value": "zones.population"},
+                    {"label": "Weight of homes", "value": "jobs.commuters_from", "percent_of": ["zones.population", "jobs.workers_per_resident"]},
+                    {"label": "Jobs", "value": "jobs.jobs.all"},
+                    {"label": "Weight of jobs", "value": "jobs.commuters_to", "percent_of": ["jobs.jobs.all"]}
+                ],
+                "note": "Weights: what’s in reach (typical: 50%)"
+            }
+        },
+        {
+            "key": "elevation",
+            "type": "elevation",
+            "label": "Height above sea level",
+            "title": "Height above sea level",
+            "stops": [[-3, "#005a5a"], [0, "#1a9850"], [50, "#91cf60"], [100, "#d9ef8b"], [200, "#fee08b"], [400, "#fc8d59"], [600, "#d73027"], [900, "#8c2d04"], [1345, "#f5f5f5"]]
+        }
+    ],
+    "station_distance": {
+        "colours": [
+            {"km": 0, "dense_km": 0, "ramp": ["#e8f5e6", "#31a354", "#003c19"]},
+            {"km": 1, "dense_km": 0.25, "ramp": ["#f1f7de", "#8cb828", "#3a5200"]},
+            {"km": 2.5, "dense_km": 0.5, "ramp": ["#fdf8da", "#ebbe14", "#704e00"]},
+            {"km": 5, "dense_km": 0.75, "ramp": ["#feefde", "#f07d1e", "#762d00"]},
+            {"km": 10, "dense_km": 1, "ramp": ["#fde6e1", "#de2d26", "#5f000c"]},
+            {"km": 20, "dense_km": 1.6, "ramp": ["#f6d2ce", "#a50f15", "#3e0008"]},
+            {"km": 40, "dense_km": 3, "ramp": ["#eabcba", "#67000d", "#1e0004"]}
+        ],
+        "default_gradient": "dense",
+        "gradients": {
+            "even": {
+                "label": "Same distances everywhere",
+                "ticks": [0, 1, 2.5, 5, 10, 20, 40],
+                "strongest": 1
+            },
+            "dense": {
+                "label": "Stricter where it's dense",
+                "note": "Denser areas turn red closer to a station",
+                "ticks": [0, 0.5, 1, 2.5, 5, 10, 40],
+                "strongest": 0.7,
+                "stricter": {"sparse_times": 5, "from": 0.3, "to": 1.35}
+            }
+        }
+    }
+}

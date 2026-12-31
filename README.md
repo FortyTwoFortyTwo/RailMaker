@@ -12,7 +12,8 @@ src/
   vendor/         third-party static files (Bootstrap, jQuery, Font Awesome Free)
   public/         home page
     management/commands/   builds the map's data
-    map_data/              what those commands share
+    map_data/              what those commands share, and the map's colours: railway_categories.json
+                           (needs build_railways run again) and colour_maps.json (just a reload)
 ```
 
 New features go in their own app next to `public/`, with their own `templates/<app>/` and `static/<app>/` folders. Add each app to `INSTALLED_APPS` and `railmaker/urls.py`.
