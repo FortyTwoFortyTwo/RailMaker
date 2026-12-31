@@ -18,9 +18,9 @@ Each line's OSM tags are turned into these properties (see railway_properties):
           tagged, a running line gets its route sections' measured count (group_tracks).
   mph     line speed in mph, or absent if not tagged (its colours: railway_categories.json)
   the copied tags in railway_tags.json (name, elr, volts, track, operator), as tagged
-  the categories in railway_categories.json (elec, owner, protection, lgauge, struct, dir,
-          kind, usage, service), each one of its values, or absent where not known. A way
-          with a service is a siding, yard or the like; without, a running line.
+  the categories in railway_categories.json (elec, owner, protection, lgauge, struct,
+          line, dir, kind, usage, service), each one of its values, or absent where not
+          known. A way with a service is a siding, yard or the like; without, a running line.
 
 Route sections: the running lines' tracks are also grouped into one centreline per route,
 cut into sections by track count, line speed and each "cut" category (electrification; see

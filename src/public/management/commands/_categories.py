@@ -29,9 +29,9 @@ def load_categories(path=CATEGORIES_PATH):
       label, title  its name in the picker, and its legend's title
       values        in legend order: {value, label, colour, and optionally typical (the
                     usual voltage, shown in the legend), mixed: true (the value a route
-                    section gets where its tracks differ, for a cut category), and when (the
-                    OSM tags that give a way this value, see classify; kept out of
-                    index.json)}
+                    section gets where its tracks differ, for a cut or merge category),
+                    and when (the OSM tags that give a way this value, see classify; kept
+                    out of index.json)}
       stops, unit   instead of values, for a number blended between colours (mph):
                     [[number, colour], ...], lowest first
       steps         instead of values, for a number in bands (route_tracks): [{from, label,
@@ -41,8 +41,12 @@ def load_categories(path=CATEGORIES_PATH):
                     lines until the user changes that category's rows (or after a hard
                     refresh); missing_filter does the same for the missing row
       sections      how a route section gets it from its tracks: cut (sections are cut where
-                    it changes), most (what most of them have), or first (the first value, in
-                    legend order, any of them has); absent if sections don't have it
+                    it changes), most (what most of them have), first (the first value, in
+                    legend order, any of them has), or merge (the value they all have, else
+                    the mixed one if any of them has a value); absent if sections don't have it
+      per_track     true for one that's about a single track, not its route: stations don't
+                    have it, nor do route sections unless it has sections, and the map
+                    doesn't filter those without it by it
       picker        false for one the map doesn't colour by, only names in hover
       hover         the hover row it's named in: infra or about; with hover_prefix (put before
                     its label) and hover_tag (a copied tag shown instead, where the way has it)
@@ -75,6 +79,8 @@ def _compile_test(test, path):
     """A when rule's test of one tag, as a function of the tag's value (None if the way hasn't
     it): true (set, and not "no"), false (not set, or "no"), "*" (set at all), a string
     (exactly that), a list (any of them), {"contains": [words]} (any word in it, any case),
+    {"words": "up fast"} (all those as whole words in it, in any order and case; or a list, for
+    any of them; and with "without": "loop goods", none of those),
     {"has": item or [items]} (that item, or all those items, in its comma- or semicolon-
     separated list, any case), or {"below": number} (its first number less than that)."""
     if test is True:
@@ -87,6 +93,14 @@ def _compile_test(test, path):
         return lambda value: value == test
     if isinstance(test, list):
         return lambda value: value in test
+    if isinstance(test, dict) and "words" in test and set(test) <= {"words", "without"}:
+        phrases = test["words"] if isinstance(test["words"], list) else [test["words"]]
+        wanted_sets, unwanted = [set(phrase.split()) for phrase in phrases], set(test.get("without", "").split())
+
+        def has_words(value):
+            found = set(re.findall(r"[a-z]+", (value or "").lower()))
+            return any(words <= found for words in wanted_sets) and not unwanted & found
+        return has_words
     if isinstance(test, dict) and len(test) == 1:
         (op, arg), = test.items()
         if op == "contains":
@@ -129,20 +143,30 @@ _RULES = _compile_rules(CATEGORIES, CATEGORIES_PATH)
 # The categories classify gives a way from its tags (not the numbers).
 CLASSIFIED = tuple(_RULES)
 # The properties the map's legend filters lines by (those it colours by), which stations and
-# platforms take from their tracks, so they're hidden with them: all but bridges and tunnels,
-# which a station doesn't share with its line.
+# platforms take from their tracks, so they're hidden with them: all but the per_track ones
+# (bridges and tunnels, track names), which a station doesn't share with its line.
 FILTERED_PROPS = ("mph", "route_tracks", *(prop for prop, c in CATEGORIES.items()
-                                           if c.get("picker") is not False and "values" in c and prop != "struct"))
+                                           if c.get("picker") is not False and "values" in c and not c.get("per_track")))
 # The railway=* values read from the extract: those the kind category's rules name.
 RAILWAY_TAG_VALUES = tuple(test for v in CATEGORIES["kind"]["values"] for rule in v["when"]
                            for tag, test in rule.items() if tag == "railway")
-# How route sections get each property from their tracks: (prop, most or first, legend order).
-_SECTION_RULES = tuple((prop, spec["sections"], category_values(prop) if spec["sections"] == "first" else None)
-                       for prop, spec in {**TAGS, **CATEGORIES}.items() if spec.get("sections") in ("most", "first"))
+
+
+def _mixed_value(prop):
+    """The value a route section gets for a category where its tracks differ."""
+    return next(v["value"] for v in CATEGORIES[prop]["values"] if v.get("mixed"))
+
+
+# How route sections get each property from their tracks: (prop, most, first or merge, and
+# the legend order for first or the mixed value for merge).
+_SECTION_RULES = tuple((prop, spec["sections"], category_values(prop) if spec["sections"] == "first"
+                        else _mixed_value(prop) if spec["sections"] == "merge" else None)
+                       for prop, spec in {**TAGS, **CATEGORIES}.items()
+                       if spec.get("sections") in ("most", "first", "merge"))
 # The categories a route is cut into sections on, and the value a section gets where its
 # tracks differ.
 CUT_CATEGORIES = tuple(prop for prop, c in CATEGORIES.items() if c.get("sections") == "cut")
-_MIXED = tuple(next(v["value"] for v in CATEGORIES[prop]["values"] if v.get("mixed")) for prop in CUT_CATEGORIES)
+_MIXED = tuple(_mixed_value(prop) for prop in CUT_CATEGORIES)
 # Everything a route section has from its tracks, which is also what the overview keeps.
 SECTION_PROPS = CUT_CATEGORIES + tuple(prop for prop, _, _ in _SECTION_RULES)
 
@@ -178,16 +202,23 @@ def mode(values):
     return Counter(values).most_common(1)[0][0] if values else None
 
 
-def section_values(members):
+def section_values(members, tracks=None):
     """A route section's copied tags and categories, from its tracks' (the property dicts
-    members), as each one's sections says: most (the value most of its tracks have) or first
-    (the first, in legend order, any of them has). cut categories are left out: the section
-    is cut where they change, so they're part of its key (see cut_values)."""
+    members), as each one's sections says: most (the value most of its tracks have), first
+    (the first, in legend order, any of them has) or merge (the value they all have, else the
+    mixed one). On a single-track section (tracks: its track count) the members follow one
+    another, so merge gives what most of those with a value have. cut categories are left out:
+    the section is cut where they change, so they're part of its key (see cut_values)."""
     out = {}
-    for prop, how, order in _SECTION_RULES:
+    for prop, how, arg in _SECTION_RULES:
         found = [m[prop] for m in members if m.get(prop)]
         if found:
-            out[prop] = mode(found) if how == "most" else next(v for v in order if v in found)
+            if how == "first":
+                out[prop] = next(v for v in arg if v in found)
+            elif how == "merge" and tracks != 1 and (len(found) < len(members) or len(set(found)) > 1):
+                out[prop] = arg
+            else:
+                out[prop] = mode(found)
     return out
 
 

@@ -920,7 +920,8 @@
     // Where lines overlap, the one ranked higher is drawn on top: a bigger number (more
     // tracks, a higher speed), or a value nearer the top of the list; a missing one under all.
     // rows are the legend's entries that lines can be filtered by: { key, colour, label,
-    // filter }, the filter a MapLibre expression matching the lines the row stands for. A
+    // filter, only? }, the filter a MapLibre expression matching the lines the row stands for
+    // (only: those to keep when it's shown alone, if they're not the same). A
     // smooth scale (stops) is shown as a gradient instead (scale: its [label, colour]s, for
     // gradientScale), filtered by a range of numbers picked on it rather than by rows (range:
     // { min, max, unit, stops }, from its first stop to its last, with each stop's number).
@@ -955,6 +956,14 @@
                 key: v.value, colour: v.colour, label: v.typical ? `${v.label} (${v.typical})` : v.label, initial: v.filter,
                 filter: ["==", ["get", prop], v.value],
             }));
+            // About single tracks: a route drawn as one line has the mixed value, whichever
+            // its tracks have. So showing one value alone keeps those routes, which may have
+            // it, and showing the mixed one alone keeps every track with a value.
+            const mixed = c.per_track && c.values.find(v => v.mixed);
+            if (mixed) {
+                const isMixed = ["==", ["get", prop], mixed.value];
+                for (const r of rows) r.only = r.key === mixed.value ? ["has", prop] : ["any", r.filter, isMixed];
+            }
         }
         // Drawn in the missing colour: no value, or (for a list) one that isn't in it.
         const missingFilter = c.values
@@ -1005,7 +1014,8 @@
     // A range leaves out lines with a number outside it (lines without one are left to the
     // missing row). Everything (null) when no row has a state and there's no range.
     function railwayRowFilter(colouring, states) {
-        const matching = state => colouring.rows.filter(r => states[r.key] === state).map(r => r.filter);
+        const matching = state => colouring.rows.filter(r => states[r.key] === state)
+            .map(r => (state === "only" && r.only) || r.filter);
         const only = matching("only");
         const hide = matching("hide");
         const parts = [];
@@ -1050,9 +1060,10 @@
     // Bridges and tunnels, shown only when colouring by them, go over the sections (which
     // have none): from the overview's own, then the detail tracks'. From tracks_min_zoom the
     // tracks themselves are coloured by theirs.
-    // Route sections record everything but bridges and tunnels; the overview's own bridges
-    // and tunnels record only that (carries "struct"), so the legend's filters for other
-    // categories leave them alone, and its bridge and tunnel filter leaves sections alone.
+    // Route sections record everything but bridges and tunnels (carries "section"); stations
+    // and platforms (see stationLayers), not track names either (carries "route"); and the
+    // overview's own bridges and tunnels, only what they are (carries "struct"). The legend's
+    // filters for a category leave alone what doesn't record it.
     // [id, source, filter, from zoom, to zoom, width scale, only when colouring by, carries]
     function railwayLayerGroups(manifest) {
         const detail = manifest.detail_min_zoom;
@@ -1063,8 +1074,8 @@
         const isTrack = ["all", ["!", isSection], ["!", isService], ["!", ["has", "pf"]]];
         return [
             ["detail-service", "detail", isService, detail, undefined, 0.6],
-            ["overview-sections", "overview", isSection, undefined, detail, 1, undefined, "no-struct"],
-            ["detail-sections", "detail", isSection, detail, tracks, 1, undefined, "no-struct"],
+            ["overview-sections", "overview", isSection, undefined, detail, 1, undefined, "section"],
+            ["detail-sections", "detail", isSection, detail, tracks, 1, undefined, "section"],
             ["detail-tracks", "detail", isTrack, tracks, undefined, 1],
             ["overview-structures", "overview", ["has", "st"], undefined, detail, 1.6, "struct", "struct"],
             ["detail-structures", "detail", ["all", isTrack, ["has", "struct"]], detail, tracks, 1.6, "struct"],
@@ -1078,11 +1089,11 @@
     // are coloured by, but hidden with their lines: each platform carries what the legend
     // filters by from the track beside it, and each station comes once for each set of those
     // its lines have (the copies drawn on top of each other), so it shows while any of its
-    // lines does. Like the route sections, they record everything but bridges and tunnels.
+    // lines does. They record only what's about the route, not a single track (per_track).
     function stationLayers(manifest) {
         const isPlatform = type => ["all", ["has", "pf"], ["==", ["geometry-type"], type]];
         const layer = (id, type, source, spec) => ({
-            id, type, source, metadata: { carries: "no-struct" }, ...spec,
+            id, type, source, metadata: { carries: "route" }, ...spec,
             layout: { visibility: "visible", ...spec.layout },
             ...(spec.minzoom !== undefined ? { minzoom: glZoom(spec.minzoom) } : {}),
         });
@@ -1370,8 +1381,15 @@
         // the one shown, so lines left out in one stay out when colouring by another (casings
         // too, so a hidden line leaves no outline behind). A layer whose lines don't record a
         // category isn't filtered by it.
-        const records = (l, prop) => l.metadata.carries === "struct" ? prop === "struct"
-            : l.metadata.carries === "no-struct" ? prop !== "struct" : true;
+        const records = (l, prop) => {
+            const c = index.categories[prop];
+            switch (l.metadata.carries) {
+                case "struct": return prop === "struct";
+                case "section": return !c.per_track || Boolean(c.sections);
+                case "route": return !c.per_track;
+                default: return true;
+            }
+        };
         function applyFilter() {
             const gl = glMap();
             if (!gl || colouring === "off") return;

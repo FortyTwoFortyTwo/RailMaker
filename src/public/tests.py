@@ -12,9 +12,8 @@ from django.urls import reverse
 
 from public.management.commands import _sources
 from public.management.commands._categories import (
-    CATEGORIES, CLASSIFIED, CUT_CATEGORIES, RAILWAY_TAG_VALUES, SECTION_PROPS, TAGS, category_values, classify,
-    copied_tags, cut_values, map_categories,
-    load_categories, section_values,
+    _RULES, CATEGORIES, CLASSIFIED, CUT_CATEGORIES, FILTERED_PROPS, RAILWAY_TAG_VALUES, SECTION_PROPS, TAGS,
+    category_values, classify, copied_tags, cut_values, load_categories, map_categories, section_values,
 )
 from public.management.commands._parallel import parallel_map
 from public.management.commands._stations import (
@@ -340,6 +339,7 @@ class RailwayTagTests(SimpleTestCase):
         self.assertEqual(props, {
             "id": 42, "kind": "rail", "tracks": 1, "route_tracks": 4, "elec": "ac_overhead", "mph": 125,
             "name": "West Coast Main Line", "usage": "main", "volts": "25000", "elr": "LEC1", "track": "Up Fast",
+            "line": "up_fast",
         })
         # A named track tagged with the route's count is still one track, on a 4-track route.
         named = railway_properties(43, {"railway": "rail", "railway:track_ref": "Down Main", "tracks": "4"})
@@ -358,6 +358,54 @@ class RailwayTagTests(SimpleTestCase):
     def test_blocks_touched(self):
         self.assertEqual(blocks_touched([[-0.1, 51.5], [-0.05, 51.6]]), ["-1_206"])
         self.assertEqual(sorted(blocks_touched([[-0.1, 51.5], [0.1, 51.6]])), ["-1_206", "0_206"])
+
+
+class TrackNameTests(SimpleTestCase):
+    """Which line of its route a track is (Up Fast, Down Slow, ...), from its OSM name."""
+
+    def line(self, name, **tags):
+        return classify("line", {"railway:track_ref": name, **tags})
+
+    def test_local_parts_of_the_name_are_left_out(self):
+        for name, value in {
+            "Up Trent Valley Fast": "up_fast", "Down Ditton Slow": "down_slow", "Up Relief Line": "up_slow",
+            "Down Main": "down_main", "Up Main Slow": "up_slow", "Down Goods": "down_goods", "Up Goods Loop": "loop",
+            "Up & Down Highland": "both", "Matlock Single": "both", "Up Chat Moss": "up_main", "Down Fife": "down_main",
+            "UF": "up_fast", "DR": "down_slow", "UM": "up_main", "D&UM": "both",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.line(name), value)
+
+    def test_names_that_do_not_say(self):
+        for name in ("3", "Platform 1", "Upminster", "Westbound"):
+            with self.subTest(name):
+                self.assertIsNone(self.line(name))
+        self.assertIsNone(classify("line", {}))
+        self.assertIsNone(self.line("Up Siding", service="siding"))  # only running lines have one
+
+    def test_the_order_of_the_rows_does_not_matter(self):
+        """No name passes two rows' rules, so the legend can be put in any order."""
+        for name in ("Up Slow", "Down Trent Valley Fast", "Up Main Slow", "Down Relief Line", "Up Goods Loop", "Up Main",
+                     "Up & Down Goods", "Down Single", "Up Chat Moss", "Down Freight", "DM", "UF", "D&UM"):
+            with self.subTest(name):
+                tags = {"railway:track_ref": name}
+                passing = [value for value, rules in _RULES["line"]
+                           if any(all(test(tags.get(tag)) for tag, test in rule) for rule in rules)]
+                self.assertEqual(len(passing), 1, passing)
+
+    def test_routes_say_when_their_tracks_are_named(self):
+        up, down, both, unnamed = {"line": "up_main"}, {"line": "down_main"}, {"line": "both"}, {}
+        self.assertEqual(section_values([up, down], 2), {"line": "several"})
+        self.assertEqual(section_values([up, unnamed], 2), {"line": "several"})  # not all Up Main
+        self.assertEqual(section_values([both, both], 2), {"line": "both"})
+        self.assertEqual(section_values([both, unnamed], 1), {"line": "both"})   # one after the other
+        self.assertEqual(section_values([unnamed, unnamed], 2), {})
+
+    def test_stations_do_not_have_it(self):
+        self.assertIn("line", SECTION_PROPS)
+        self.assertNotIn("line", FILTERED_PROPS)
+        self.assertNotIn("struct", FILTERED_PROPS)
+        self.assertIn("elec", FILTERED_PROPS)
 
 
 class StationTests(SimpleTestCase):

@@ -87,6 +87,7 @@
         "label": "Bridges and tunnels",
         "title": "Bridges and tunnels",
         "missing": ["Neither", "#c8c8c8"],
+        "per_track": true,
         "hover": "infra",
         "values": [
             {"value": "viaduct", "label": "Viaduct", "colour": "#d62728", "when": [{"bridge": "viaduct"}]},
@@ -94,6 +95,25 @@
             {"value": "bridge", "label": "Bridge", "colour": "#ff7f0e", "when": [{"bridge": true}]},
             {"value": "covered", "label": "Covered way", "colour": "#17becf", "when": [{"bridge": false, "tunnel": ["building_passage", "covered"]}, {"bridge": false, "tunnel": false, "covered": true}]},
             {"value": "tunnel", "label": "Tunnel", "colour": "#1f77b4", "when": [{"bridge": false, "tunnel": true}]}
+        ]
+    },
+    "line": {
+        "label": "Track name",
+        "title": "Track name",
+        "sections": "merge",
+        "per_track": true,
+        "values": [
+            {"value": "loop", "label": "Loop", "colour": "#bcbd22", "when": [{"service": false, "railway:track_ref": {"words": "loop"}}]},
+            {"value": "both", "label": "Up & Down (two-way or single)", "colour": "#2ca02c", "when": [{"service": false, "railway:track_ref": {"words": ["up down", "d um", "u dm", "single"], "without": "loop"}}]},
+            {"value": "up_fast", "label": "Up Fast", "colour": "#0033cc", "when": [{"service": false, "railway:track_ref": {"words": ["up fast", "uf"], "without": "down loop single"}}]},
+            {"value": "up_main", "label": "Up Main", "colour": "#3d8bea", "when": [{"service": false, "railway:track_ref": {"words": ["up", "um"], "without": "d down fast slow relief goods freight loop single"}}]},
+            {"value": "up_slow", "label": "Up Slow / Relief", "colour": "#a3cdf7", "when": [{"service": false, "railway:track_ref": {"words": ["up slow", "up relief", "us", "ur"], "without": "down loop single"}}]},
+            {"value": "up_goods", "label": "Up Goods", "colour": "#5a6b8c", "when": [{"service": false, "railway:track_ref": {"words": ["up goods", "up freight"], "without": "down loop single"}}]},
+            {"value": "down_fast", "label": "Down Fast", "colour": "#cc0000", "when": [{"service": false, "railway:track_ref": {"words": ["down fast", "df"], "without": "up loop single"}}]},
+            {"value": "down_main", "label": "Down Main", "colour": "#f2574c", "when": [{"service": false, "railway:track_ref": {"words": ["down", "dm"], "without": "u up fast slow relief goods freight loop single"}}]},
+            {"value": "down_slow", "label": "Down Slow / Relief", "colour": "#f9b4ad", "when": [{"service": false, "railway:track_ref": {"words": ["down slow", "down relief", "ds", "dr"], "without": "up loop single"}}]},
+            {"value": "down_goods", "label": "Down Goods", "colour": "#8c5a5a", "when": [{"service": false, "railway:track_ref": {"words": ["down goods", "down freight"], "without": "up loop single"}}]},
+            {"value": "several", "label": "Several tracks (zoom in for names)", "colour": "#8e44ad", "mixed": true}
         ]
     },
     "dir": {

@@ -386,7 +386,7 @@ def _section_props(key, members):
         "tracks": tracks_count,
         "route_tracks": tracks_count,
         **{prop: value for prop, value in zip(CUT_CATEGORIES, cut) if value},
-        **section_values(members),
+        **section_values(members, tracks_count),
     }
     if mph_max is not None:
         props["mph"] = mph_max
