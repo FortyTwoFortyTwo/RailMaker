@@ -446,18 +446,36 @@ class StationTests(SimpleTestCase):
         far = ({"id": 5, "kind": "rail", "mph": 125}, [[-0.01, 51.5015], [0.01, 51.5015]])        # ~170 m
         stations, platforms = match_stations(
             [("n1", {"railway": "station", "name": "S"}, [0.0, 51.50005])],
-            [(10, {"railway": "platform", "ref": "1"}, [[-0.001, 51.50028], [0.001, 51.50028]])],  # beside slow
+            [(10, {"railway": "platform", "ref": "1"}, [[-0.001, 51.50028], [0.001, 51.50028]]),   # beside slow
+             (11, {"railway": "platform", "ref": "2"}, [[-0.001, 51.50002], [0.001, 51.50002]])],  # and fast
             [fast, slow, same, siding, far])
         [(props, _, variants)] = stations
         # One set of values for each different line through it; not the siding, nor a line well beyond.
-        self.assertEqual(variants, [{"mph": 100, "elec": "ac_overhead"}, {"mph": 40}])
+        self.assertCountEqual(variants, [{"mph": 100, "elec": "ac_overhead"}, {"mph": 40}])
         self.assertNotIn("mph", props)
-        [(platform, _)] = platforms
+        platform = platforms[0][0]
         self.assertEqual(platform["mph"], 40)
         self.assertNotIn("elec", platform)
         # A station with only sidings near it takes theirs.
         [(_, _, variants)] = match_stations([("n1", {"railway": "station"}, [0.0, 51.5001])], [], [siding])[0]
         self.assertEqual(variants, [{"mph": 10}])
+
+    def test_a_station_leaves_out_lines_that_only_pass_it(self):
+        main = ({"id": 1, "kind": "rail", "owner": "network_rail"}, self.LINE[1])
+        passing = ({"id": 2, "kind": "rail", "owner": "hs1"}, [[-0.01, 51.5002], [0.01, 51.5002]])     # ~20 m away
+        tunnel = ({"id": 3, "kind": "rail", "owner": "hs1"}, [[-0.01, 51.50002], [0.01, 51.50002]])    # right under
+        crossing = ({"id": 4, "kind": "rail", "owner": "tfl"}, [[0.0, 51.49], [0.0, 51.51]])           # over it
+        tram = ({"id": 5, "kind": "light_rail", "owner": "metro"}, [[-0.01, 51.4995], [0.01, 51.4995]])
+        railways = [main, passing, tunnel, crossing, tram]
+        station = [("n1", {"railway": "station", "name": "S"}, [0.0, 51.5])]
+        platform = [(10, {"railway": "platform", "ref": "1"}, [[-0.001, 51.50002], [0.001, 51.50002]]),
+                    (11, {"railway": "platform", "tram": "yes"}, [[-0.001, 51.49952], [0.001, 51.49952]])]
+        [(_, _, variants)], [(props, _), _] = match_stations(station, platform, railways, {3: -5, 4: 1})
+        self.assertEqual(variants, [{"owner": "network_rail"}])
+        self.assertEqual(props["owner"], "network_rail")
+        # With no platforms mapped, any line near enough may be one of its own.
+        [(_, _, variants)] = match_stations(station, [], [main, passing])[0]
+        self.assertEqual(variants, [{"owner": "network_rail"}, {"owner": "hs1"}])
 
     def test_heritage_and_main_line_stations_take_only_their_own_lines(self):
         main = ({"id": 1, "kind": "rail", "owner": "network_rail", "mph": 90}, self.LINE[1])

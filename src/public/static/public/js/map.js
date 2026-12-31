@@ -277,8 +277,8 @@
         }));
     }
 
-    function fetchJson(url, what) {
-        return fetch(url).then(r => {
+    function fetchJson(url, what, options) {
+        return fetch(url, options).then(r => {
             if (!r.ok) throw new Error(`${what} failed to load (${r.status})`);
             return r.json();
         });
@@ -1184,9 +1184,17 @@
         let shownKeys = "";   // the blocks in the detail source now
         const blockCache = new LruCache(RAILWAY_BLOCK_CACHE_LIMIT);
 
+        // A data file's URL, marked with its build, so a rebuild is never hidden by the
+        // browser's cache (which a hard refresh doesn't clear for what MapLibre loads).
+        const dataUrl = file => {
+            const url = new URL(file, indexUrl);
+            url.searchParams.set("v", index.built);
+            return url.href;
+        };
+
         const glMap = () => layer && layer.getMaplibreMap();
         const loadBlock = key => cachedLoad(blockCache, key,
-            () => fetchJson(new URL(`blocks/${key}.geojson`, indexUrl), `Railway block ${key}`));
+            () => fetchJson(dataUrl(`blocks/${key}.geojson`), `Railway block ${key}`));
 
         // Loads the blocks on screen (when zoomed in far enough) into the detail source.
         function updateDetail() {
@@ -1221,9 +1229,9 @@
                 version: 8,
                 glyphs: `${ESRI_VECTOR_URL}/resources/fonts/{fontstack}/{range}.pbf`, // station names
                 sources: {
-                    overview: { type: "geojson", data: new URL("overview.geojson", indexUrl).href },
+                    overview: { type: "geojson", data: dataUrl("overview.geojson") },
                     detail: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
-                    stations: { type: "geojson", data: new URL("stations.geojson", indexUrl).href },
+                    stations: { type: "geojson", data: dataUrl("stations.geojson") },
                 },
                 layers,
             } }).addTo(map);
@@ -1721,7 +1729,7 @@
 
         // The picker comes with the index, which says what lines can be coloured by.
         function addControl() {
-            fetchJson(indexUrl, "Railway data").then(manifest => {
+            fetchJson(indexUrl, "Railway data", { cache: "no-cache" }).then(manifest => {
                 index = { ...manifest, available: new Set(manifest.blocks) };
                 colourings = railwayColourings(manifest.categories);
                 labels = Object.fromEntries(Object.entries(manifest.categories)

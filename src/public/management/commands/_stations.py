@@ -15,8 +15,10 @@ Each station's properties (see station_properties and match_stations):
   wc      wheelchair access as tagged: yes, limited or no
   plats   its number of platforms, where any are mapped (see platform_count)
 and the line properties the map's legend filters by (FILTERED_PROPS: speed, electrification
-and so on) of one of the lines through it: the running lines (or else any tracks) within
-STATION_LINE_M of its nearest, of its own sort (heritage or not) where there are any. A
+and so on) of one of the lines through it: the tracks its platforms are beside (see
+tracks_beside), so not a line that passes, or tunnels under, without stopping. A station with
+no platforms mapped has the running lines (or else any tracks) within STATION_LINE_M of its
+nearest instead. Either way, only those of its own sort (heritage or not) where there are any. A
 station is written once for each different set of them its lines have, so the map shows it
 while any of its lines is shown (see station_variants).
 
@@ -30,8 +32,8 @@ is one; a platform with no station near it (disused, mostly) is left out. Proper
   name    as tagged, if it isn't just "Platform 1"
   stn     its station's name
   cov     1 if it's covered
-and the filtered line properties of the track beside it (the nearest within
-PLATFORM_TRACK_M), or else of its station's first line, so it's hidden with that track.
+and the filtered line properties of the track beside it (see tracks_beside; or else the
+nearest within PLATFORM_TRACK_M, or its station's first line), so it's hidden with that track.
 """
 
 import math
@@ -48,6 +50,9 @@ PLATFORM_STATION_M = 400.0    # a platform goes with a station at most this far 
 SAME_STATION_M = 300.0        # the same name and kind this near is one station mapped twice
 STATION_LINE_M = 60.0         # a station's lines: those at most this much further than its nearest
 PLATFORM_TRACK_M = 30.0       # a platform's track: the nearest this near
+BESIDE_M = 4.5                # a track beside a platform is at most this far from its edge
+BESIDE_SHARE = 0.1            # along at least this much of the edge (all round, for an outline)
+BESIDE_STEP_M = 10.0          # the edge is measured from points about this far apart
 HERITAGE_USAGE = {"tourism", "heritage"}
 TRAIN_KINDS = {"rail", "narrow_gauge"}
 _CELL_M = 1000.0
@@ -196,10 +201,45 @@ def is_heritage_line(props):
     return props.get("usage") == "tourism"
 
 
-def station_variants(near, heritage=False):
+def layer_of(tags):
+    """A way's OSM layer (0 is the ground, below it negative), or 0 if it has none."""
+    try:
+        return int(tags.get("layer", 0))
+    except ValueError:
+        return 0
+
+
+def edge_points(coords):
+    """Points about BESIDE_STEP_M apart along a platform's line or outline."""
+    points = []
+    for (alon, alat), (blon, blat) in zip(coords, coords[1:]):
+        (ax, ay), (bx, by) = _xy(alon, alat), _xy(blon, blat)
+        n = max(1, round(math.hypot(bx - ax, by - ay) / BESIDE_STEP_M))
+        points += [(alon + (blon - alon) * (i + 0.5) / n, alat + (blat - alat) * (i + 0.5) / n) for i in range(n)]
+    return points
+
+
+def tracks_beside(points, layer, edges, layers):
+    """The tracks a platform is beside, as [(distance in metres, properties), ...], nearest
+    first: those within BESIDE_M of BESIDE_SHARE of its edge_points, on its level. The level
+    is the layer nearest the platform's own, give or take one, as the two aren't always tagged
+    alike; a tunnel far below is on another. edges: the tracks' _SegmentIndex; layers: each
+    track's layer by id, where it isn't 0."""
+    found = {}
+    for point in points:
+        for d, props in edges.within(*point):
+            count, closest, _ = found.get(id(props), (0, d, props))
+            found[id(props)] = (count + 1, min(closest, d), props)
+    beside = [(d, props, abs(layers.get(props["id"], 0) - layer))
+              for count, d, props in found.values() if count >= BESIDE_SHARE * len(points)]
+    level = min((apart for _, _, apart in beside), default=0)
+    return sorted(((d, props) for d, props, apart in beside if apart <= level + 1), key=lambda n: n[0])
+
+
+def station_variants(near, heritage=False, reach=STATION_LINE_M):
     """The different sets of filtered line properties of a station's lines, from the tracks
     near it (within(), nearest first): the running lines (or else, where there are none, the
-    sidings and the like) up to STATION_LINE_M further than the nearest of them. Only lines of
+    sidings and the like) up to reach metres further than the nearest of them. Only lines of
     its own sort, where there are any: a heritage railway's station isn't shown by the main
     line it's beside, nor a main-line station by a heritage line."""
     own = [n for n in near if is_heritage_line(n[1]) == heritage] or near
@@ -208,7 +248,7 @@ def station_variants(near, heritage=False):
     variants = []
     for d, props in running:
         values = line_values(props)
-        if d <= closest + STATION_LINE_M and values not in variants:
+        if d <= closest + reach and values not in variants:
             variants.append(values)
     return variants
 
@@ -219,11 +259,12 @@ def _same_group(a, b):
     return a == b or (a in TRAIN_KINDS and b in TRAIN_KINDS)
 
 
-def match_stations(stations, platforms, railways):
+def match_stations(stations, platforms, railways, layers=None):
     """The stations and platforms for the map, from what was read from the extract.
 
     stations: [(id, tags, [lon, lat]), ...]; platforms: [(way id, tags, coords), ...];
-    railways: the map's tracks, [(properties, coords), ...].
+    railways: the map's tracks, [(properties, coords), ...]; layers: {way id: OSM layer} of
+    those not on layer 0.
     Returns ([(properties, [lon, lat], [filtered line properties, ...]), ...], [(properties,
     coords), ...]).
     """
@@ -249,7 +290,7 @@ def match_stations(stations, platforms, railways):
         props["kind"] = kind
         if is_heritage_line(track):
             props["her"] = 1
-        found.append((props, point, station_variants(near, bool(props.get("her")))))
+        found.append((props, point, near))
     found = _without_repeats(found)
 
     # Each platform goes with the nearest station within reach, preferring one of its kind.
@@ -257,9 +298,11 @@ def match_stations(stations, platforms, railways):
     for station in found:
         x, y = _xy(*station[1])
         grid[math.floor(x / _CELL_M), math.floor(y / _CELL_M)].append((station, x, y))
-    out_platforms = []
-    by_station = defaultdict(list)
-    beside = _SegmentIndex(railways, [middle(coords) for _, _, coords in platforms], PLATFORM_TRACK_M)
+    matched = []                       # (platform's id, tags, coords, station, tracks beside)
+    by_station = defaultdict(list)     # station id -> its platforms' properties
+    lines = defaultdict(list)          # and the tracks beside them
+    edges = _SegmentIndex(railways, [p for _, _, coords in platforms for p in edge_points(coords)], BESIDE_M)
+    nearby = _SegmentIndex(railways, [middle(coords) for _, _, coords in platforms], PLATFORM_TRACK_M)
     for way_id, tags, coords in platforms:
         x, y = _xy(*middle(coords))
         want = tagged_kind(tags)
@@ -276,12 +319,25 @@ def match_stations(stations, platforms, railways):
                     best = (rank, station)
         if best is None:
             continue
-        station, _, variants = best[1]
+        station = best[1][0]
+        beside = tracks_beside(edge_points(coords), layer_of(tags), edges, layers or {})
+        # A tram stop's platform may go with the station it's outside, but not its trams.
+        if tags.get("tram") != "yes" or tagged_kind(tags):
+            lines[station["id"]] += beside
+        matched.append((way_id, tags, coords, station, beside))
+
+    found = [(props, point, station_variants(lines[props["id"]], bool(props.get("her")), BESIDE_M)
+              if lines[props["id"]] else station_variants(near, bool(props.get("her"))))
+             for props, point, near in found]
+    variants = {props["id"]: v for props, _, v in found}
+
+    out_platforms = []
+    for way_id, tags, coords, station, beside in matched:
         props = platform_properties(way_id, tags)
         if station.get("name"):
             props["stn"] = station["name"]
-        track = beside.nearest(*middle(coords))
-        props.update(line_values(track[1]) if track else variants[0])
+        track = beside[0] if beside else nearby.nearest(*middle(coords))
+        props.update(line_values(track[1]) if track else variants[station["id"]][0])
         by_station[station["id"]].append(props)
         out_platforms.append((props, coords))
 

@@ -37,7 +37,8 @@ Stations and platforms: read from the same extract, and tied to each other and t
 tracks in _stations (which describes their properties).
 
 Output, in public/static/public/data/railways/:
-  index.json      The manifest: block size, the zooms detail blocks, tracks, stations, their
+  index.json      The manifest: when it was built (the map adds it to the other files' URLs, so
+                  browsers don't show ones cached from an earlier build), block size, the zooms detail blocks, tracks, stations, their
                   names and platforms are shown from, the blocks that exist, the source date,
                   and the categories for the map.
   stations.geojson  Every station, as a point: once for each set of its lines' properties.
@@ -68,6 +69,7 @@ import math
 import pickle
 import re
 import shutil
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -76,7 +78,7 @@ from django.core.management.base import BaseCommand, CommandError
 from ._categories import CLASSIFIED, RAILWAY_TAG_VALUES, SECTION_PROPS, classify, copied_tags, map_categories
 from ._parallel import parallel_map
 from ._sources import DATA_DIR, RAIL_CACHE_DIR, download
-from ._stations import STATION_TAG_VALUES, is_platform, match_stations, middle
+from ._stations import STATION_TAG_VALUES, is_platform, layer_of, match_stations, middle
 from ._track_groups import agreement, group_tracks, metres_per_degree, point_segment
 
 GB_EXTRACT_URL = "https://download.geofabrik.de/europe/great-britain-latest.osm.pbf"
@@ -221,7 +223,8 @@ def write_geojson(path, features, metadata=None):
 def read_extract(pbf_path, log, cache=False):
     """What the map needs from the extract: {"railways": [(properties, [[lon, lat], ...]),
     ...] for every railway way, "stations": [(id, tags, [lon, lat]), ...], "platforms":
-    [(way id, tags, [[lon, lat], ...]), ...]}.
+    [(way id, tags, [[lon, lat], ...]), ...], "layers": {way id: OSM layer} for the railway
+    ways not on layer 0}.
 
     With cache, what's read (ids, tags and coordinates, before they're turned into
     properties) is kept beside the extract, and used again while it's the same file: reading
@@ -247,6 +250,7 @@ def read_extract(pbf_path, log, cache=False):
         "railways": [(railway_properties(osm_id, tags), coords) for osm_id, tags, coords in read["ways"]],
         "stations": read["stations"],
         "platforms": read["platforms"],
+        "layers": {osm_id: layer_of(tags) for osm_id, tags, _ in read["ways"] if layer_of(tags)},
     }
 
 
@@ -389,6 +393,7 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
         for n, (props, point, variants) in enumerate(stations, 1) for values in variants])
     (tmp_dir / "index.json").write_text(json.dumps({
         "source": source,
+        "built": int(time.time()),
         "block_deg": BLOCK_DEG,
         "detail_min_zoom": DETAIL_MIN_ZOOM,
         "tracks_min_zoom": TRACKS_MIN_ZOOM,
@@ -450,7 +455,7 @@ class Command(BaseCommand):
                 f"freight lines, which passenger_lines doesn't count)"
             )
         self.stdout.write("Tying platforms to stations")
-        stations, platforms = match_stations(read["stations"], read["platforms"], railways)
+        stations, platforms = match_stations(read["stations"], read["platforms"], railways, read["layers"])
         overview_count, block_count = write_railways(railways, sections, stations, platforms, OUTPUT_DIR, source)
         self.stdout.write(self.style.SUCCESS(
             f"Wrote {len(railways):,} railway lines, {len(sections):,} route sections, "
