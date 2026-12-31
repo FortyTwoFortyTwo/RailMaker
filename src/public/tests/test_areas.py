@@ -7,7 +7,7 @@ from django.core.management.base import CommandError
 from django.test import SimpleTestCase
 
 from public.management.commands import build_jobs
-from public.map_data import commuting, tiles
+from public.map_data import commuting, tiles, water
 
 
 def square(x, y, size, hole=False):
@@ -132,3 +132,26 @@ class JobCategoryTests(SimpleTestCase):
         codes = [sic for _, _, _, sics in build_jobs.CATEGORIES for sic in sics or []]
         for a in codes:
             self.assertEqual([b for b in codes if b.startswith(a)], [a])
+
+
+class WaterTests(SimpleTestCase):
+    def test_land_is_read_back_from_a_tile(self):
+        # Two areas side by side, the second with a lake in it, in a tile 4096 across.
+        left = [[(0, 0), (1024, 0), (1024, 2048), (0, 2048)]]
+        right = [[(1024, 0), (3072, 0), (3072, 2048), (1024, 2048)],
+                 [(1536, 512), (1536, 1024), (2048, 1024), (2048, 512)]]
+        data = tiles.encode("zones", [(1, tiles.geometry([left]), {}), (2, tiles.geometry([right]), {"code": "a"})])
+        land = water.land_in(water.tile_edges(data), 8)
+        expected = np.zeros((8, 8), bool)
+        expected[:4, :6] = True
+        expected[1, 3] = False
+        np.testing.assert_array_equal(land, expected)
+
+    def test_only_wide_water_is_kept(self):
+        land = np.ones((60, 60), bool)
+        land[:, 5:8] = False    # a river 3 cells wide
+        land[:, 30:50] = False  # an estuary 20 wide
+        wide = water.wide_water(land, 4)
+        self.assertFalse(wide[:, :30].any())
+        self.assertTrue(wide[10:50, 30:50].all())
+        self.assertFalse(wide[:, 50:].any())

@@ -4,11 +4,12 @@
 
 import { map, mapEl } from "./basemap.js";
 import {
-    GRADIENTS, cssColour, distanceColours, isNoStation, legendColours, placeAt, placeAtGrid, stationKm,
-    updateStations,
+    GRADIENTS, LAND_KM, cssColour, distanceColours, isNoStation, legendColours, stationKm, updateStations,
 } from "./distance.js";
 import { gradientScale } from "./panels.js";
+import { placeAt, placeAtGrid } from "./places.js";
 import { escapeHtml, fetchJson, fmt, fmtTenths, glZoom, loadSetting, once } from "./util.js";
+import { inWater, setWater } from "./water.js";
 
 const OUTPUT_AREAS_URL = new URL(mapEl.dataset.outputAreasUrl, location.href);
 const JOBS_URL = new URL(mapEl.dataset.jobsUrl, location.href);
@@ -82,7 +83,7 @@ function densityScale(stops) {
     return gradientSelect() + `<div class="distance-scale" style="--distances:${ticks.length}">` +
         gradientScale(labels, { bar: `<div class="distance-layers">${layers}</div>` }) +
         `<div class="distance-labels">${distances}</div></div>` +
-        `<div class="legend-note zone-note">Across: km to the nearest station or tram stop shown${gradient.note ? `. ${gradient.note}` : ""}</div>`;
+        `<div class="legend-note zone-note">Across: km to the nearest station or tram stop shown, not over wide water${gradient.note ? `. ${gradient.note}` : ""}</div>`;
 }
 
 let areas = null;      // the manifest and zones.json, once loaded
@@ -91,7 +92,10 @@ export let areasLayer = null; // the MapLibre layer, made when first shown
 export const loadAreas = once(() => Promise.all([
     fetchJson(OUTPUT_AREAS_URL, "Map areas"),
     fetchJson(new URL("zones.json", OUTPUT_AREAS_URL), "Map zones"),
-]).then(([manifest, zones]) => {
+    // Data from before there was one works without it, measuring over water.
+    fetchJson(new URL("water.json", OUTPUT_AREAS_URL), "Map water").catch(err => console.warn(err)),
+]).then(([manifest, zones, water]) => {
+    if (water) setWater(water);
     const tiles = Object.fromEntries(Object.entries(manifest.tiles).map(([layer, list]) => [layer, new Set(list)]));
     areas = { ...manifest, tiles, zones };
     zonePlaces = zones.points.map(([easting, northing]) => placeAtGrid(easting, northing));
@@ -113,28 +117,52 @@ export const updateDistances = () => Promise.all([areasMap(), updateStations()])
     for (const code of areaPlaces.keys()) setAreaKm(gl, code);
 });
 
+// The middle of an output area, given its outlines ([[lng, lat], ...]): of its biggest part,
+// so one with a fort or island offshore isn't placed in the sea between them. If that's in
+// wide water even so (around a bay, say), the nearest point of that part's outline to it.
+function middleOf(outlines) {
+    let parts = []; // { box: [west, south, east, north], outlines }, those touching joined up
+    for (const outline of outlines) {
+        const box = [Infinity, Infinity, -Infinity, -Infinity];
+        const cover = ([west, south, east, north]) => {
+            box[0] = Math.min(box[0], west);
+            box[1] = Math.min(box[1], south);
+            box[2] = Math.max(box[2], east);
+            box[3] = Math.max(box[3], north);
+        };
+        for (const [lng, lat] of outline) cover([lng, lat, lng, lat]);
+        const part = { box, outlines: [outline] };
+        const touches = ({ box: b }) => b[0] <= box[2] && box[0] <= b[2] && b[1] <= box[3] && box[1] <= b[3];
+        const joined = parts.filter(touches);
+        parts = parts.filter(p => !joined.includes(p));
+        for (const p of joined) {
+            cover(p.box);
+            part.outlines.push(...p.outlines);
+        }
+        parts.push(part);
+    }
+    const size = ({ box }) => (box[2] - box[0]) * (box[3] - box[1]);
+    const { box: [west, south, east, north], outlines: main } = parts.reduce((a, b) => size(b) > size(a) ? b : a);
+    const middle = placeAt((west + east) / 2, (south + north) / 2);
+    if (!inWater(middle)) return middle;
+    const away = p => Math.hypot(p.x - middle.x, p.y - middle.y);
+    return main.flat().map(([lng, lat]) => placeAt(lng, lat)).reduce((a, b) => away(b) < away(a) ? b : a);
+}
+
 // Finds the places of output areas drawn for the first time. One across tiles comes in a
 // piece from each.
 function placeNewAreas(gl) {
     if (gl.getLayoutProperty("areas", "visibility") !== "visible" || gl.getZoom() < areas.areas_min_zoom) return;
-    const boxes = new Map(); // code -> [west, south, east, north]
+    const outlines = new Map(); // code -> its outlines
     for (const f of gl.querySourceFeatures("areas", { sourceLayer: "areas" })) {
         const { code } = f.properties;
         if (areaPlaces.has(code)) continue;
-        if (!boxes.has(code)) boxes.set(code, [Infinity, Infinity, -Infinity, -Infinity]);
-        const box = boxes.get(code);
+        if (!outlines.has(code)) outlines.set(code, []);
         const { type, coordinates } = f.geometry;
-        for (const polygon of type === "Polygon" ? [coordinates] : coordinates) {
-            for (const [lng, lat] of polygon[0]) {
-                box[0] = Math.min(box[0], lng);
-                box[1] = Math.min(box[1], lat);
-                box[2] = Math.max(box[2], lng);
-                box[3] = Math.max(box[3], lat);
-            }
-        }
+        for (const polygon of type === "Polygon" ? [coordinates] : coordinates) outlines.get(code).push(polygon[0]);
     }
-    for (const [code, [west, south, east, north]] of boxes) {
-        areaPlaces.set(code, placeAt((west + east) / 2, (south + north) / 2));
+    for (const [code, list] of outlines) {
+        areaPlaces.set(code, middleOf(list));
         setAreaKm(gl, code);
     }
 }
@@ -184,7 +212,9 @@ export function areaAt(latlng) {
 // The hover readouts' line for how far a place is from a station.
 function stationInfo(place) {
     const km = place ? stationKm(place) : null;
-    return km === null || isNoStation(km) ? "" : `${fmtTenths.format(km)} km to a station or tram stop<br>`;
+    if (km === null || isNoStation(km)) return "";
+    // Exactly LAND_KM is when those nearer are all over water.
+    return `${km === LAND_KM ? `Over ${LAND_KM}` : fmtTenths.format(km)} km to a station or tram stop<br>`;
 }
 
 const zoneDensity = (count, i) => count / Math.max(areas.zones.area[i], 1e-4);

@@ -27,6 +27,7 @@ Output, in public/static/public/data/oa/:
                in zones.json, from 1, so the map can colour it by any figure for it.
   areas/{z}/{x}/{y}.pbf   The output areas, for zooming in to, each with its code, density (people
                per km²) and population.
+  water.json   The water between places that's too wide to ignore (see map_data/water.py).
 
 Usage:
     python manage.py build_output_areas [--cache-dir DIR]
@@ -60,6 +61,7 @@ from public.map_data.sources import (
     CACHE_DIR_HELP, DATA_DIR, download, fetch_json, field_matching, latest_arcgis_service, latest_link,
 )
 from public.map_data.tiles import Shapes, write_tiles
+from public.map_data.water import write_water
 
 # The zooms zones have tiles for, and output areas, in MapLibre's zooms: one less than the map's.
 # The last is enlarged for closer zooms.
@@ -125,6 +127,7 @@ class Command(BaseCommand):
 
         people = np.array([area.population for area in areas], float)
         write_json(OUTPUT_DIR / "zones.json", {"codes": codes, **zone_figures(shapes, people, zone_of)})
+        write_water(OUTPUT_DIR)
         write_json(OUTPUT_DIR / "index.json", {
             "built": int(time.time()),
             "tiles": {"zones": zone_tiles, "areas": area_tiles},

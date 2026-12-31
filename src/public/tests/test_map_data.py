@@ -1,6 +1,7 @@
 """The generated map data, once it's built."""
 
 import json
+import math
 import unittest
 from pathlib import Path
 
@@ -34,6 +35,25 @@ class MapDataTests(SimpleTestCase):
         for figures in ("area", "population", "points"):
             self.assertEqual(len(zones[figures]), len(zones["codes"]), figures)
         self.assertGreater(min(zones["area"]), 0)
+
+    @unittest.skipUnless((OA_INDEX.parent / "water.json").exists(), "water not built; run `py manage.py build_water`")
+    def test_harbours_are_wide_water_but_not_the_thames_in_london(self):
+        water = json.loads((OA_INDEX.parent / "water.json").read_text(encoding="utf-8"))
+        self.assertEqual({sum(runs) for runs in water["rows"]}, {water["width"]})
+        for place, lat, lon, expected in (
+            ("Portsmouth Harbour", 50.7965, -1.1140, True), ("the Mersey", 53.4000, -3.0050, True),
+            ("the Thames at Westminster", 51.5010, -0.1230, False), ("Birmingham", 52.4800, -1.9000, False),
+        ):
+            with self.subTest(place=place):
+                size = 2 ** water["zoom"] * water["cells"]
+                x = (lon / 360 + 0.5) * size - water["x"] * water["cells"]
+                y = (0.5 - math.asinh(math.tan(math.radians(lat))) / (2 * math.pi)) * size - water["y"] * water["cells"]
+                turns, end = 0, 0
+                for turns, run in enumerate(water["rows"][int(y)]):
+                    end += run
+                    if x < end:
+                        break
+                self.assertEqual(turns % 2 == 1, expected)
 
 
 @unittest.skipUnless(RAILWAYS_BUILT, "railway data not built; run `py manage.py build_railways`")
