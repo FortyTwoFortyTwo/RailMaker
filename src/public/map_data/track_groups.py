@@ -36,9 +36,9 @@ few tens of metres the measuring spans.
 import math
 from collections import Counter, defaultdict
 
-from ._categories import CUT_CATEGORIES, cut_values, mode, section_values
-from ._lifecycle import is_open
-from ._parallel import parallel_map
+from .categories import CUT_CATEGORIES, cut_values, mode, section_values
+from .lifecycle import is_open
+from .parallel import parallel_map
 
 SAMPLE_M = 25.0
 REACH_M = 40.0

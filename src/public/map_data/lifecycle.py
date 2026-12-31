@@ -13,7 +13,7 @@ Statuses (the status category's values, in railway_categories.json):
   razed       closed, with nothing left to see
 """
 
-from ._categories import RAILWAY_TAG_VALUES
+from .categories import RAILWAY_TAG_VALUES
 
 STATUS_TAG = "railmaker:status"   # ours, not OSM's: added by line_tags
 # OSM's states -> ours.
@@ -87,7 +87,7 @@ def is_open(props):
 def place_of(tags):
     """(place, status) for a railway place the map shows, or None. place is one of the place
     category's values: a closed station or tram stop is "closed", and a planned one isn't
-    shown. (An open metro station is told apart later, in _stations.)"""
+    shown. (An open metro station is told apart later, in stations.)"""
     railway = tags.get("railway")
     if railway in OTHER_PLACES:
         return None if is_yes(tags.get("disused")) or is_yes(tags.get("abandoned")) else (OTHER_PLACES[railway], "open")

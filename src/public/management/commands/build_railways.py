@@ -5,10 +5,10 @@ Source: the newest Great Britain extract of OpenStreetMap from Geofabrik
 
 Kept: ways whose railway tag is one the kind category names (in railway_categories.json: rail,
 light_rail, subway, tram and so on), and those under construction, proposed, disused or closed,
-which have a status saying so (see _lifecycle). In GB each track is usually mapped as its own
+which have a status saying so (see map_data.lifecycle). In GB each track is usually mapped as its own
 way, so a way without a tracks tag counts as one track.
 
-Each line's OSM tags are turned into these properties (see railway_properties):
+Each line's OSM tags are turned into these properties (see map_data.railway_tags):
   id      OSM way id
   tracks  number of tracks this way stands for (default 1)
   route_tracks
@@ -26,8 +26,8 @@ Each line's OSM tags are turned into these properties (see railway_properties):
 
 Route sections: the open running lines' tracks are also grouped into one centreline per route,
 cut into sections by track count, line speed and each "cut" category (electrification; see
-_track_groups). A section has tracks, route_tracks and mph, the copied tags and categories
-whose "sections" says how it gets them from its tracks (see _categories.section_values),
+map_data.track_groups). A section has tracks, route_tracks and mph, the copied tags and categories
+whose "sections" says how it gets them from its tracks (see map_data.categories.section_values),
 and also:
   sec     1, marking a section
   mph_min the lowest line speed of its tracks, where they differ (mph is the highest)
@@ -37,7 +37,7 @@ expressions work the same for sections and tracks; elec may be "mixed". Lines th
 open aren't grouped: each is drawn as mapped, at every zoom.
 
 Stations and platforms: read from the same extract, and tied to each other and to the
-tracks in _stations (which describes their properties).
+tracks in map_data.stations (which describes their properties).
 
 Output, in public/static/public/data/railways/:
   index.json      The manifest: when it was built (the map adds it to the other files' URLs, so
@@ -71,8 +71,6 @@ stations and platforms read from it. Pass --refresh to download the latest extra
 
 import json
 import math
-import pickle
-import re
 import shutil
 import time
 from collections import defaultdict
@@ -80,12 +78,13 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from ._categories import CLASSIFIED, RAILWAY_TAG_VALUES, SECTION_PROPS, classify, copied_tags, map_categories
-from ._lifecycle import READ_KEYS, is_open, line_tags, place_of
-from ._parallel import parallel_map
-from ._sources import DATA_DIR, RAIL_CACHE_DIR, download
-from ._stations import is_platform, layer_of, match_stations, middle
-from ._track_groups import agreement, group_tracks, metres_per_degree, point_segment
+from public.map_data.categories import SECTION_PROPS, map_categories
+from public.map_data.extract import osm_timestamp, read_extract
+from public.map_data.lifecycle import is_open
+from public.map_data.parallel import parallel_map
+from public.map_data.sources import DATA_DIR, RAIL_CACHE_DIR, download
+from public.map_data.stations import match_stations
+from public.map_data.track_groups import agreement, group_tracks, metres_per_degree, point_segment
 
 GB_EXTRACT_URL = "https://download.geofabrik.de/europe/great-britain-latest.osm.pbf"
 OUTPUT_DIR = DATA_DIR / "railways"
@@ -107,79 +106,6 @@ PLACES_MIN_ZOOM = 12        # tram stops, signal boxes, depots and turntables
 PLACE_NAMES_MIN_ZOOM = 14
 PLATFORMS_MIN_ZOOM = 15
 PLATFORM_COORD_DECIMALS = 6 # ~10 cm: platforms are only a few metres wide
-READ_FORMAT = 3             # what read_extract keeps; a change makes it read the extract again
-KMH_PER_MPH = 1.609344
-
-
-# ------------------------------------------------------------------ tag parsing
-def parse_speed_mph(value):
-    """Line speed in mph from an OSM maxspeed value ("75 mph", "120" km/h), or None."""
-    if not value:
-        return None
-    best = None
-    for part in value.split(";"):  # occasionally several, e.g. for different trains
-        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(mph|km/h|kmh|kph)?\s*", part, re.IGNORECASE)
-        if not match:
-            continue
-        number = float(match.group(1))
-        mph = number if (match.group(2) or "").lower() == "mph" else number / KMH_PER_MPH
-        if 0 < mph < 300 and (best is None or mph > best):
-            best = mph
-    return round(best) if best is not None else None
-
-
-def _int_in(value, lo, hi):
-    """An OSM value as a whole number from lo to hi, or None."""
-    try:
-        number = int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-    return number if lo <= number <= hi else None
-
-
-def parse_tracks(value):
-    """Number of tracks from an OSM tracks value; 1 if absent or unreadable."""
-    return _int_in(value, 1, 20) or 1
-
-
-def parse_route_tracks(passenger_lines, tracks):
-    """Running lines on the route, from OSM passenger_lines or a tracks tag of 2+; or None."""
-    return _int_in(passenger_lines, 1, 30) or _int_in(tracks, 2, 30)
-
-
-def parse_year(value):
-    """The year of an OSM date ("1848", "1863-01-10", "~1850", "C19" -> None), or None."""
-    match = re.search(r"(?<!\d)(1[789]\d\d|20\d\d)(?!\d)", value or "")
-    return int(match.group(1)) if match else None
-
-
-def railway_properties(osm_id, tags):
-    """The map's properties for one railway way, from its OSM tags (a dict)."""
-    tags = line_tags(tags) or tags
-    # A way naming its track (railway:track_ref, "Up Main") is that one track, whatever its
-    # tracks tag says: some carry the route's count there, and would be drawn as wide as it.
-    tracks = 1 if tags.get("railway:track_ref") else parse_tracks(tags.get("tracks"))
-    props = {"id": osm_id, "tracks": tracks, **copied_tags(tags)}
-    speed = parse_speed_mph(tags.get("maxspeed"))
-    if speed is None:  # some lines tag each direction instead
-        speeds = [parse_speed_mph(tags.get(k)) for k in ("maxspeed:forward", "maxspeed:backward")]
-        speed = max((s for s in speeds if s is not None), default=None)
-    if speed is not None:
-        props["mph"] = speed
-    tilt = parse_speed_mph(tags.get("maxspeed:tilting"))
-    if tilt is not None and tilt > (speed or 0):
-        props["tilt"] = tilt
-    opened = parse_year(tags.get("start_date"))
-    if opened is not None:
-        props["opened"] = opened
-    route_tracks = parse_route_tracks(tags.get("passenger_lines"), tags.get("tracks"))
-    if route_tracks is not None:
-        props["route_tracks"] = route_tracks
-    for prop in CLASSIFIED:
-        found = classify(prop, tags)
-        if found:
-            props[prop] = found
-    return props
 
 
 # -------------------------------------------------------------------- geometry
@@ -240,95 +166,6 @@ def write_geojson(path, features, metadata=None):
     path.write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
 
 
-# ----------------------------------------------------------------- OSM reading
-def read_extract(pbf_path, log, cache=False):
-    """What the map needs from the extract: {"railways": [(properties, [[lon, lat], ...]),
-    ...] for every railway way, "stations": [(id, tags, [lon, lat]), ...], "platforms":
-    [(way id, tags, [[lon, lat], ...]), ...], "layers": {way id: OSM layer} for the railway
-    ways not on layer 0}.
-
-    With cache, what's read (ids, tags and coordinates, before they're turned into
-    properties) is kept beside the extract, and used again while it's the same file: reading
-    it takes a minute or two, the rest a few seconds.
-    """
-    cache_path = pbf_path.with_name(pbf_path.name + ".railways.pickle")
-    stat = pbf_path.stat()
-    key = (stat.st_size, stat.st_mtime_ns, RAILWAY_TAG_VALUES, READ_FORMAT)
-    read = None
-    if cache and cache_path.exists():
-        with cache_path.open("rb") as f:
-            cached_key, cached = pickle.load(f)
-        if cached_key == key:
-            read = cached
-            log(f"  {len(read['ways']):,} railway ways, {len(read['stations']):,} stations and "
-                f"{len(read['platforms']):,} platforms, as read before ({cache_path.name})")
-    if read is None:
-        read = _read(pbf_path, log)
-        if cache:
-            with cache_path.open("wb") as f:
-                pickle.dump((key, read), f, protocol=pickle.HIGHEST_PROTOCOL)
-    return {
-        "railways": [(railway_properties(osm_id, tags), coords) for osm_id, tags, coords in read["ways"]],
-        "stations": read["stations"],
-        "platforms": read["platforms"],
-        "layers": {osm_id: layer_of(tags) for osm_id, tags, _ in read["ways"] if layer_of(tags)},
-    }
-
-
-def _read(pbf_path, log):
-    """{"ways", "platforms": [(id, tags, [[lon, lat], ...]), ...] for every railway way and
-    platform with two or more located nodes, "stations": [(id, tags, [lon, lat]), ...] for
-    every station or other place, node or outline}. Ways first, noting the nodes they use, then
-    those nodes, so only theirs are held in memory; then the station nodes."""
-    import osmium  # only needed for building, so imported here
-
-    ways, platforms, areas = [], [], []
-    tracker = osmium.IdTracker()
-    way_filter = osmium.filter.KeyFilter("public_transport", *READ_KEYS)
-    for way in osmium.FileProcessor(str(pbf_path), osmium.osm.WAY).with_filter(way_filter):
-        tags = {tag.k: tag.v for tag in way.tags}
-        if line_tags(tags) is not None:
-            found = ways
-        elif is_platform(tags):
-            found = platforms
-        elif place_of(tags) is not None:
-            found = areas
-        else:
-            continue
-        found.append((way.id, tags, [n.ref for n in way.nodes]))
-        tracker.add_references(way)
-    log(f"  {len(ways):,} railway ways and {len(platforms):,} platforms; reading their nodes")
-
-    locations = {}
-    for node in osmium.FileProcessor(str(pbf_path), osmium.osm.NODE).with_filter(tracker.id_filter()):
-        if node.location.valid():
-            locations[node.id] = (node.location.lon, node.location.lat)
-
-    def located(found):
-        out = []
-        for osm_id, tags, refs in found:
-            coords = [locations[r] for r in refs if r in locations]
-            if len(coords) >= 2:
-                out.append((osm_id, tags, coords))
-        return out
-
-    stations = [(f"w{osm_id}", tags, middle(coords)) for osm_id, tags, coords in located(areas)]
-    station_filter = osmium.filter.KeyFilter(*READ_KEYS)
-    for node in osmium.FileProcessor(str(pbf_path), osmium.osm.NODE).with_filter(station_filter):
-        tags = {tag.k: tag.v for tag in node.tags}
-        if node.location.valid() and place_of(tags) is not None:
-            stations.append((f"n{node.id}", tags, [node.location.lon, node.location.lat]))
-    log(f"  {len(stations):,} stations and other places")
-    return {"ways": located(ways), "platforms": located(platforms), "stations": stations}
-
-
-def osm_timestamp(pbf_path):
-    import osmium
-
-    header = osmium.FileProcessor(str(pbf_path), osmium.osm.NOTHING).header
-    return header.get("osmosis_replication_timestamp") or None
-
-
 # --------------------------------------------------------------------- output
 def line_length_m(coords):
     """Length of a line of (lng, lat) points, in metres."""
@@ -364,7 +201,7 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
 
     railways, sections and platforms are [(properties, coords), ...]: the tracks, the route
     sections and the platforms; stations [(properties, [lon, lat], [filtered line properties,
-    ...]), ...] (see _stations.match_stations).
+    ...]), ...] (see map_data.stations.match_stations).
     """
     tmp_dir = output_dir.with_name(output_dir.name + ".tmp")
     if tmp_dir.exists():

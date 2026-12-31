@@ -2,7 +2,7 @@
 
 Stations: nodes, or outlines (taken at their middle), tagged railway=station or
 railway=halt (a request stop), tram stops, closed stations, signal boxes, depots and
-turntables: whatever _lifecycle.place_of gives a place. An open one is left out if none
+turntables: whatever lifecycle.place_of gives a place. An open one is left out if none
 of the open railways the map shows (see build_railways) passes within STATION_TRACK_M of it,
 and a closed one if an open station of its name is within REOPENED_M.
 
@@ -48,9 +48,9 @@ import math
 import re
 from collections import defaultdict
 
-from ._categories import FILTERED_PROPS, classify
-from ._lifecycle import STATUS_TAG, is_open, is_yes, place_of
-from ._track_groups import metres_per_degree, point_segment
+from .categories import FILTERED_PROPS, classify
+from .lifecycle import STATUS_TAG, is_open, is_yes, place_of
+from .track_groups import metres_per_degree, point_segment
 
 KEPT_APART = {"tram", "miniature", "monorail", "funicular"}  # kinds a main-line station isn't on
 TRAM_STOP_KINDS = {"tram", "light_rail"}

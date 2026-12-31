@@ -17,7 +17,7 @@ Usage:
 from django.core.management import call_command
 from django.core.management.base import BaseCommand
 
-from ._sources import CACHE_DIR_HELP
+from public.map_data.sources import CACHE_DIR_HELP
 
 
 class Command(BaseCommand):

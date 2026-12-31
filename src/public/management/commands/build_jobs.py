@@ -7,7 +7,7 @@ Sources (Open Government Licence). Each run uses the newest release it can find:
     each zone, by industry. Counts are of people employed at workplaces there, rounded by ONS,
     and leave out farms.
   * Commutes: the 2011 census's flows between homes and workplaces in England & Wales, bulk
-    download from Nomis, for how likely commutes of each distance are (see _commuting.py).
+    download from Nomis, for how likely commutes of each distance are (see map_data/commuting.py).
 
 Output, in public/static/public/data/jobs/:
   index.json   The year of the jobs data, the job categories and the workers per resident the
@@ -34,8 +34,8 @@ from pathlib import Path
 import numpy as np
 from django.core.management.base import BaseCommand, CommandError
 
-from ._commuting import BAND_EDGES, likelihood_by_distance, likely_commuters
-from ._sources import CACHE_DIR_HELP, DATA_DIR, download, fetch_json
+from public.map_data.commuting import BAND_EDGES, likelihood_by_distance, likely_commuters
+from public.map_data.sources import CACHE_DIR_HELP, DATA_DIR, download, fetch_json
 from .build_output_areas import OUTPUT_DIR as ZONES_DIR, write_json
 
 BRES = "https://www.nomisweb.co.uk/api/v01/dataset/NM_189_1"

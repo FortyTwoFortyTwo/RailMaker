@@ -6,7 +6,7 @@ them from its tracks:
   the copied tags (name, ELR and so on), from railway_tags.json: kept as tagged.
 
 (Track counts, line speeds and opening years need parsing, so they're worked out in
-build_railways. The rules see a line's tags as _lifecycle.line_tags gives them: a closed or
+build_railways. The rules see a line's tags as lifecycle.line_tags gives them: a closed or
 planned line's as if it were open, with its status in railmaker:status.)
 """
 
@@ -53,7 +53,7 @@ def load_categories(path=CATEGORIES_PATH):
       hover         the hover row it's named in: infra or about; with hover_prefix (put before
                     its label) and hover_tag (a copied tag shown instead, where the way has it)
     place is the odd one out: the kinds of place (stations, signal boxes, ...) the legend can
-    hide. Lines don't have it, so its values have no when; _lifecycle.place_of gives them.
+    hide. Lines don't have it, so its values have no when; lifecycle.place_of gives them.
     """
     categories = json.loads(path.read_text(encoding="utf-8"))
     for prop, c in categories.items():

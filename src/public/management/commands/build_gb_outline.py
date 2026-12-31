@@ -13,7 +13,7 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from ._sources import DATA_DIR, fetch_json, field_matching, latest_arcgis_service
+from public.map_data.sources import DATA_DIR, fetch_json, field_matching, latest_arcgis_service
 
 # e.g. Countries_December_2025_Boundaries_UK_BUC, Countries_May_2026_UK_BUC_V2. Any month;
 # the newest by year, then month, then version wins.

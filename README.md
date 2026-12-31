@@ -11,6 +11,8 @@ src/
   templates/      base.html
   vendor/         third-party static files (Bootstrap, jQuery, Font Awesome Free)
   public/         home page
+    management/commands/   builds the map's data
+    map_data/              what those commands share
 ```
 
 New features go in their own app next to `public/`, with their own `templates/<app>/` and `static/<app>/` folders. Add each app to `INSTALLED_APPS` and `railmaker/urls.py`.

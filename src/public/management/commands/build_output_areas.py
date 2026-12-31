@@ -23,7 +23,7 @@ Output, in public/static/public/data/oa/:
                and the census each area code prefix (E, W, S) comes from.
   zones.json   {"codes", "area" (km² of land), "population", "points" (easting and northing its
                residents are around)}, one entry per zone.
-  zones/{z}/{x}/{y}.pbf   Vector tiles of the zones (see _tiles.py). Each is numbered by its place
+  zones/{z}/{x}/{y}.pbf   Vector tiles of the zones (see map_data/tiles.py). Each is numbered by its place
                in zones.json, from 1, so the map can colour it by any figure for it.
   areas/{z}/{x}/{y}.pbf   The output areas, for zooming in to, each with its code, density (people
                per km²) and population.
@@ -56,10 +56,10 @@ from pathlib import Path
 import numpy as np
 from django.core.management.base import BaseCommand, CommandError
 
-from ._sources import (
+from public.map_data.sources import (
     CACHE_DIR_HELP, DATA_DIR, download, fetch_json, field_matching, latest_arcgis_service, latest_link,
 )
-from ._tiles import Shapes, write_tiles
+from public.map_data.tiles import Shapes, write_tiles
 
 # The zooms zones have tiles for, and output areas, in MapLibre's zooms: one less than the map's.
 # The last is enlarged for closer zooms.
