@@ -10,10 +10,10 @@ import { ESRI_VECTOR_URL, hideTownNames, map, mapEl } from "./basemap.js";
 import { gradientScale, panel, radioPicker } from "./panels.js";
 import { railwayDescriber } from "./railway-hover.js";
 import {
-    railwayColourings, railwayLayers, railwayRange, railwayRowFilter, rangeFraction, rangeValue,
+    passesFilter, railwayColourings, railwayLayers, railwayRange, railwayRowFilter, rangeFraction, rangeValue,
 } from "./railway-style.js";
 import {
-    LruCache, cachedLoad, escapeHtml, fetchJson, fmt, loadSetting, saveSetting,
+    LruCache, cachedLoad, escapeHtml, fetchJson, fmt, loadSetting, once, saveSetting,
 } from "./util.js";
 
 map.createPane("railways");
@@ -22,7 +22,7 @@ map.getPane("railways").style.pointerEvents = "none";
 
 const RAILWAYS_STORAGE_KEY = "railmaker.railways";
 const RAILWAYS_FILTER_STORAGE_KEY = "railmaker.railways.filters";
-const RAILWAYS_ATTRIBUTION = 'Railways &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+export const RAILWAYS_ATTRIBUTION = 'Railways &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 const RAILWAY_BLOCK_CACHE_LIMIT = 96;
 
 const indexUrl = new URL(mapEl.dataset.railwaysUrl, location.href);
@@ -256,21 +256,40 @@ const records = (l, prop) => {
         default: return true;
     }
 };
-function applyFilter() {
-    const gl = glMap();
-    if (!gl || colouring === "off") return;
+function layerFilter(l) {
     const extras = Object.entries(colourings)
         .map(([name, c]) => [name, railwayRowFilter(c, statesOf(name))])
         .filter(([, f]) => f);
     const hidden = hiddenPlaces();
     // Platforms have their station's place, so they're hidden with it.
-    const placeFilter = l => (hidden.length && (l.source === "stations" || l.id.startsWith("platforms-"))
-        ? ["!", ["in", ["get", "place"], ["literal", hidden]]] : null);
-    for (const l of layers) {
-        const parts = [l.filter, ...extras.filter(([name]) => records(l, name)).map(([, f]) => f), placeFilter(l)]
-            .filter(f => f !== null && f !== undefined);
-        gl.setFilter(l.id, parts.length > 1 ? ["all", ...parts] : parts[0] || null);
-    }
+    const placeFilter = hidden.length && (l.source === "stations" || l.id.startsWith("platforms-"))
+        ? ["!", ["in", ["get", "place"], ["literal", hidden]]] : null;
+    const parts = [l.filter, ...extras.filter(([name]) => records(l, name)).map(([, f]) => f), placeFilter]
+        .filter(f => f !== null && f !== undefined);
+    return parts.length > 1 ? ["all", ...parts] : parts[0] || null;
+}
+function applyFilter() {
+    const gl = glMap();
+    if (!gl || colouring === "off") return;
+    for (const l of layers) gl.setFilter(l.id, layerFilter(l));
+    stationsChanged();
+}
+
+// Every station the filters leave shown, in view or not, as GeoJSON features: those drawn
+// as stations (metro and closed ones too, if shown), not tram stops. With the railways off
+// or zoomed out too far to draw them, the ones that would be.
+const loadStations = once(() => loadIndex().then(() => fetchJson(dataUrl("stations.geojson"), "Stations")));
+export function shownStations() {
+    return loadStations().then(({ features }) => {
+        const dots = railwayLayers(index, Object.values(colourings)[0]).find(l => l.id === "stations-dot");
+        const filter = layerFilter(dots);
+        return features.filter(f => passesFilter(filter, f.properties));
+    });
+}
+let stationsChanged = () => {};
+// Calls back whenever the filters may have changed which stations are shown.
+export function onStationsChanged(callback) {
+    stationsChanged = callback;
 }
 
 // The other colourings with rows or a range filtered, whose filters apply here too.
@@ -284,7 +303,7 @@ function renderRailwayLegend() {
     let html = `<div class="legend-title">${c.title}</div>`;
     if (c.range) {
         const bar = `<div class="gradient-dim" data-range-dim="to"></div><div class="gradient-dim" data-range-dim="from"></div>`;
-        html += gradientScale(c.scale, undefined, { bar, attrs: ` data-range-scale title="Drag to pick a range of ${escapeHtml(c.range.unit)}"` });
+        html += gradientScale(c.scale, { bar, attrs: ` data-range-scale title="Drag to pick a range of ${escapeHtml(c.range.unit)}"` });
         html += `<div class="legend-range" data-range-label></div>`;
     }
     html += c.rows.map(r => {
@@ -552,12 +571,15 @@ function findLine(e) {
     return structure ? { ...line.properties, struct: structure.properties.struct } : line.properties;
 }
 
+const loadIndex = once(() => fetchJson(indexUrl, "Railway data", { cache: "no-cache" }).then(manifest => {
+    index = { ...manifest, available: new Set(manifest.blocks) };
+    colourings = railwayColourings(manifest.categories);
+    describer = railwayDescriber(manifest.categories);
+}));
+
 // The picker comes with the index, which says what lines can be coloured by.
 function addControl() {
-    fetchJson(indexUrl, "Railway data", { cache: "no-cache" }).then(manifest => {
-        index = { ...manifest, available: new Set(manifest.blocks) };
-        colourings = railwayColourings(manifest.categories);
-        describer = railwayDescriber(manifest.categories);
+    loadIndex().then(() => {
         const options = { off: "Off" };
         for (const [name, c] of Object.entries(colourings)) options[name] = c.label;
         radioPicker("Railways", "railways", options, set);

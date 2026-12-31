@@ -4,7 +4,7 @@ import {
     AREAS_ATTRIBUTION, COMMUTE_STOPS, DENSITY_STOPS, JOBS_ATTRIBUTION, JOBS_STORAGE_KEY, areaAt,
     areasLayer, areasMap, colourZones, commuteDensity, commuteInfo, commuteLegend, hideAreas,
     jobCategory, jobDensity, jobSelect, jobStopsFor, jobsInfo, jobsLegend, loadAreas, loadJobs,
-    populationDensity, populationInfo, populationLegend, setJobCategory,
+    populationDensity, populationInfo, populationLegend, setJobCategory, updateDistances,
 } from "./areas.js";
 import { map, showRoads } from "./basemap.js";
 import {
@@ -24,7 +24,7 @@ function areasMode(name, { label, load, colour, areaInfo, legend, attributions }
     return {
         label,
         show() {
-            Promise.all([areasMap(), load()])
+            Promise.all([areasMap(), load(), updateDistances()])
                 .then(([gl]) => {
                     if (currentMode !== name) return; // switched away while loading
                     colour(gl);
@@ -67,7 +67,7 @@ const MODES = {
         colour: gl => colourZones(gl, populationDensity, DENSITY_STOPS, true),
         areaInfo: populationInfo,
         legend: populationLegend,
-        attributions: [AREAS_ATTRIBUTION],
+        attributions: [AREAS_ATTRIBUTION, railways.RAILWAYS_ATTRIBUTION],
     }),
     jobs: areasMode("jobs", {
         label: "Jobs (where people work)",
@@ -75,7 +75,7 @@ const MODES = {
         colour: gl => colourZones(gl, jobDensity, jobStopsFor(jobCategory)),
         areaInfo: jobsInfo,
         legend: jobsLegend,
-        attributions: [JOBS_ATTRIBUTION, AREAS_ATTRIBUTION],
+        attributions: [JOBS_ATTRIBUTION, AREAS_ATTRIBUTION, railways.RAILWAYS_ATTRIBUTION],
     }),
     commute: areasMode("commute", {
         label: "Commuting (homes and jobs)",
@@ -83,7 +83,7 @@ const MODES = {
         colour: gl => colourZones(gl, commuteDensity, COMMUTE_STOPS),
         areaInfo: commuteInfo,
         legend: commuteLegend,
-        attributions: [JOBS_ATTRIBUTION, AREAS_ATTRIBUTION],
+        attributions: [JOBS_ATTRIBUTION, AREAS_ATTRIBUTION, railways.RAILWAYS_ATTRIBUTION],
     }),
     elevation: {
         label: "Height above sea level",
@@ -120,6 +120,16 @@ jobSelect.addEventListener("change", e => {
     setMode("jobs");
 });
 railways.addControl();
+// The areas are coloured by the stations shown. Not on every frame while a range is dragged.
+let recolouring = null;
+railways.onStationsChanged(() => {
+    clearTimeout(recolouring);
+    recolouring = setTimeout(() => {
+        if (!MODES[currentMode].usesAreas) return; // brought up to date when next shown
+        info.hide();
+        updateDistances().catch(err => console.error(err));
+    }, 100);
+});
 
 // The #part of the URL: the colouring, and for jobs their category, e.g. #jobs-shopping.
 function modeHash() {

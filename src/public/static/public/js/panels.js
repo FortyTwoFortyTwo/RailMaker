@@ -40,13 +40,13 @@ export function radioPicker(title, name, options, onChange) {
 }
 
 // A colour bar, highest at the top, with its stops ([label, CSS colour], lowest first)
-// labelled at even spacing. height (CSS) overrides the default for scales with many stops.
+// labelled at even spacing; it's as tall as they need (see .gradient-scale).
 // bar is HTML drawn over the bar, and attrs attributes for the whole scale.
-export function gradientScale(stops, height, { bar = "", attrs = "" } = {}) {
+export function gradientScale(stops, { bar = "", attrs = "" } = {}) {
     const top = stops.slice().reverse();
     const gradient = top.map(([, colour], i) => `${colour} ${(i / (top.length - 1)) * 100}%`).join(",");
     const labels = top.map(([label]) => `<div>${label}</div>`).join("");
-    return `<div class="gradient-scale"${attrs}${height ? ` style="height:${height}"` : ""}><div class="gradient-bar" style="background:linear-gradient(${gradient})">${bar}</div>` +
+    return `<div class="gradient-scale"${attrs} style="--stops:${stops.length}"><div class="gradient-bar" style="background:linear-gradient(${gradient})">${bar}</div>` +
         `<div class="gradient-labels">${labels}</div></div>`;
 }
 

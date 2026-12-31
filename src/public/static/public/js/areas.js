@@ -1,8 +1,13 @@
-// The colourings of the country's areas: population, jobs and commuting.
+// The colourings of the country's areas: population, jobs and commuting. Each is light where
+// there are few and strong where there are many, in green close to a station, through
+// yellow, to red far from any (see distance.js).
 
 import { map, mapEl } from "./basemap.js";
+import {
+    DISTANCE_KM, distanceColour, isNoStation, placeAt, placeAtGrid, stationKm, updateStations,
+} from "./distance.js";
 import { gradientScale } from "./panels.js";
-import { escapeHtml, fetchJson, fmt, glZoom, loadSetting, once } from "./util.js";
+import { escapeHtml, fetchJson, fmt, fmtTenths, glZoom, loadSetting, once } from "./util.js";
 
 const OUTPUT_AREAS_URL = new URL(mapEl.dataset.outputAreasUrl, location.href);
 const JOBS_URL = new URL(mapEl.dataset.jobsUrl, location.href);
@@ -34,13 +39,34 @@ maplibregl.addProtocol("areas", ({ url }, { signal }) => {
     });
 });
 
-// A colour scale, [[value, colour], ...], as a MapLibre colour for a value. Blended between
-// neighbouring stops on a log scale (the values span several orders of magnitude), and held
-// at the end colours beyond the first and last.
-const scaleColour = (stops, value) => ["interpolate", ["linear"], ["ln", ["max", value, 1e-9]],
-    ...stops.flatMap(([v, colour]) => [Math.log(v), colour])];
-const densityScale = (stops, height = "200px") => gradientScale(stops.map(([v, colour], i) =>
-    [i === stops.length - 1 ? `${fmt.format(v)}+` : fmt.format(v), colour]), height);
+// A scale's stops are the values it's labelled at, evenly spaced from the lightest colour to
+// the strongest.
+const strengthAt = (stops, i) => i / (stops.length - 1);
+// The MapLibre colour for a value on a scale, in an area whose distance from a station is in
+// its feature state (clear until it is). Values are blended between neighbouring stops on a
+// log scale (they span several orders of magnitude), of one more than each so a stop can be
+// 0. Both are held at the end colours beyond the first and last.
+const scaleColour = (stops, value) => ["case", ["==", ["feature-state", "km"], null], "rgba(0,0,0,0)",
+    ["interpolate", ["linear"], ["to-number", ["feature-state", "km"], 0], ...DISTANCE_KM.flatMap((km, column) => [km,
+        ["interpolate", ["linear"], ["ln", ["+", 1, value]],
+            ...stops.flatMap((v, i) => [Math.log1p(v), distanceColour(column, strengthAt(stops, i))])]])]];
+// The scale as a gradient two ways: the values up it, and the distances across, evenly
+// spaced. Each distance's colours fade in over the one before's, up to its own place.
+function densityScale(stops) {
+    const last = DISTANCE_KM.length - 1;
+    const layers = DISTANCE_KM.map((_, column) => {
+        const colours = stops.map((_, i) => `${distanceColour(column, strengthAt(stops, i))} ${strengthAt(stops, i) * 100}%`);
+        const fade = column === 0 ? "" :
+            `;mask-image:linear-gradient(to right, transparent ${(column - 1) / last * 100}%, #000 ${column / last * 100}%)`;
+        return `<div style="background:linear-gradient(to top, ${colours.join(",")})${fade}"></div>`;
+    }).join("");
+    const labels = stops.map((v, i) => [i === stops.length - 1 ? `${fmt.format(v)}+` : fmt.format(v), "transparent"]);
+    const distances = DISTANCE_KM.map((km, i) => `<div>${km}${i === last ? "+" : ""}</div>`).join("");
+    return `<div class="distance-scale" style="--distances:${DISTANCE_KM.length}">` +
+        gradientScale(labels, { bar: `<div class="distance-layers">${layers}</div>` }) +
+        `<div class="distance-labels">${distances}</div></div>` +
+        `<div class="legend-note zone-note">Across: km to the nearest station shown</div>`;
+}
 
 let areas = null;      // the manifest and zones.json, once loaded
 export let areasLayer = null; // the MapLibre layer, made when first shown
@@ -51,7 +77,50 @@ export const loadAreas = once(() => Promise.all([
 ]).then(([manifest, zones]) => {
     const tiles = Object.fromEntries(Object.entries(manifest.tiles).map(([layer, list]) => [layer, new Set(list)]));
     areas = { ...manifest, tiles, zones };
+    zonePlaces = zones.points.map(([easting, northing]) => placeAtGrid(easting, northing));
 }));
+
+// Each area's place, to measure how far it is from a station: where a zone's residents are
+// around, and the middle of an output area, found as its tiles are first drawn.
+let zonePlaces = [];
+const areaPlaces = new Map(); // code -> place
+
+const setZoneKm = (gl, i) =>
+    gl.setFeatureState({ source: "zones", sourceLayer: "zones", id: i + 1 }, { km: stationKm(zonePlaces[i]) });
+const setAreaKm = (gl, code) =>
+    gl.setFeatureState({ source: "areas", sourceLayer: "areas", id: code }, { km: stationKm(areaPlaces.get(code)) });
+
+// Takes the stations shown now, and gives every area its distance from them.
+export const updateDistances = () => Promise.all([areasMap(), updateStations()]).then(([gl]) => {
+    zonePlaces.forEach((_, i) => setZoneKm(gl, i));
+    for (const code of areaPlaces.keys()) setAreaKm(gl, code);
+});
+
+// Finds the places of output areas drawn for the first time. One across tiles comes in a
+// piece from each.
+function placeNewAreas(gl) {
+    if (gl.getLayoutProperty("areas", "visibility") !== "visible" || gl.getZoom() < areas.areas_min_zoom) return;
+    const boxes = new Map(); // code -> [west, south, east, north]
+    for (const f of gl.querySourceFeatures("areas", { sourceLayer: "areas" })) {
+        const { code } = f.properties;
+        if (areaPlaces.has(code)) continue;
+        if (!boxes.has(code)) boxes.set(code, [Infinity, Infinity, -Infinity, -Infinity]);
+        const box = boxes.get(code);
+        const { type, coordinates } = f.geometry;
+        for (const polygon of type === "Polygon" ? [coordinates] : coordinates) {
+            for (const [lng, lat] of polygon[0]) {
+                box[0] = Math.min(box[0], lng);
+                box[1] = Math.min(box[1], lat);
+                box[2] = Math.max(box[2], lng);
+                box[3] = Math.max(box[3], lat);
+            }
+        }
+    }
+    for (const [code, [west, south, east, north]] of boxes) {
+        areaPlaces.set(code, placeAt((west + east) / 2, (south + north) / 2));
+        setAreaKm(gl, code);
+    }
+}
 
 // Resolves with the MapLibre map drawing the areas, once its layers exist.
 export const areasMap = once(() => loadAreas().then(() => new Promise(resolve => {
@@ -61,23 +130,24 @@ export const areasMap = once(() => loadAreas().then(() => new Promise(resolve =>
         version: 8,
         sources: {
             zones: source("zones", 0, areas.zones_max_zoom),
-            areas: source("areas", areas.areas_min_zoom, areas.areas_max_zoom),
+            areas: { ...source("areas", areas.areas_min_zoom, areas.areas_max_zoom), promoteId: "code" },
         },
         layers: [fill("zones"), { ...fill("areas"), minzoom: areas.areas_min_zoom }],
     } }).addTo(map);
     const gl = areasLayer.getMaplibreMap();
+    gl.on("idle", () => placeNewAreas(gl));
     if (gl.getLayer("zones")) resolve(gl);
     else gl.once("style.load", () => resolve(gl));
 })));
 
 // Colours every zone by density(its place in zones.json), on a scale. With byArea, output
-// areas take over when zoomed in, on the same scale, by their own density.
+// areas take over when zoomed in, on the same scale, by their own density (over the zones,
+// which show until each area's distance is known).
 export function colourZones(gl, density, stops, byArea = false) {
     areas.zones.codes.forEach((_, i) =>
         gl.setFeatureState({ source: "zones", sourceLayer: "zones", id: i + 1 }, { value: density(i) }));
     gl.setPaintProperty("zones", "fill-color", scaleColour(stops, ["coalesce", ["feature-state", "value"], 0]));
     gl.setPaintProperty("areas", "fill-color", scaleColour(stops, ["get", "density"]));
-    gl.setLayerZoomRange("zones", 0, byArea ? areas.areas_min_zoom : 24);
     gl.setLayoutProperty("zones", "visibility", "visible");
     gl.setLayoutProperty("areas", "visibility", byArea ? "visible" : "none");
 }
@@ -94,14 +164,17 @@ export function areaAt(latlng) {
     return found ? { layer: found.layer.id, i: found.id - 1, properties: found.properties } : null;
 }
 
+// The hover readouts' line for how far a place is from a station.
+function stationInfo(place) {
+    const km = place ? stationKm(place) : null;
+    return km === null || isNoStation(km) ? "" : `${fmtTenths.format(km)} km to a station<br>`;
+}
+
 const zoneDensity = (count, i) => count / Math.max(areas.zones.area[i], 1e-4);
 
 // ------------------------------------------------------ population density
-// ColorBrewer YlOrRd, extended with a darker red for the densest areas: people per km².
-export const DENSITY_STOPS = [
-    [10, "#ffffcc"], [50, "#ffeda0"], [100, "#fed976"], [250, "#feb24c"], [500, "#fd8d3c"],
-    [1000, "#fc4e2a"], [2500, "#e31a1c"], [5000, "#bd0026"], [10000, "#800026"], [25000, "#4a0016"],
-];
+// People per km².
+export const DENSITY_STOPS = [0, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000];
 export const populationDensity = i => zoneDensity(areas.zones.population[i], i);
 
 export function populationInfo({ layer, i, properties }) {
@@ -111,7 +184,7 @@ export function populationInfo({ layer, i, properties }) {
     const kind = !isZone ? "Output area" : code[0] === "S" ? "Data zone" : "LSOA";
     const census = areas.census[code[0]];
     return `<strong>${fmt.format(Math.round(density))} people/km²</strong><br>` +
-        `${fmt.format(isZone ? areas.zones.population[i] : properties.population)} people<br>` +
+        `${fmt.format(isZone ? areas.zones.population[i] : properties.population)} people<br>${stationInfo(isZone ? zonePlaces[i] : areaPlaces.get(code))}` +
         `<span class="text-muted">${kind} ${escapeHtml(code)}${census ? ` &middot; ${escapeHtml(census.name)}` : ""}</span>`;
 }
 
@@ -131,13 +204,10 @@ export function populationLegend() {
 // ------------------------------------------------------- jobs: where people work
 // Jobs by place of work and industry (ONS BRES) in each zone, from build_jobs.
 
-// ColorBrewer Purples, extended darker: a different hue from the population's, so the two
-// can't be mistaken. Single industries have about a tenth of all jobs, so their scale is
-// a tenth of it.
-const JOB_COLOURS = ["#efedf5", "#dadaeb", "#bcbddc", "#9e9ac8", "#807dba", "#6a51a3", "#54278f", "#3f007d", "#22004a"];
-const jobStops = values => values.map((v, i) => [v, JOB_COLOURS[i]]);
-const JOB_STOPS_ALL = jobStops([25, 100, 250, 1000, 2500, 10000, 25000, 100000, 250000]);
-const JOB_STOPS_ONE = jobStops([2.5, 10, 25, 100, 250, 1000, 2500, 10000, 25000]);
+// Jobs per km². Single industries have about a tenth of all jobs, so their scale is a tenth
+// of it.
+const JOB_STOPS_ALL = [0, 25, 100, 250, 1000, 2500, 10000, 25000, 100000, 250000];
+const JOB_STOPS_ONE = [0, 2.5, 10, 25, 100, 250, 1000, 2500, 10000, 25000];
 export const jobStopsFor = key => key === "all" ? JOB_STOPS_ALL : JOB_STOPS_ONE;
 
 export let jobCategory = loadSetting(JOBS_STORAGE_KEY) || "all";
@@ -166,7 +236,7 @@ export function setJobCategory(key) {
 export function jobsInfo({ i }) {
     const rows = jobs.categories.map(({ key, label }) =>
         `<tr${key === jobCategory ? ' class="zone-chosen"' : ""}><td>${escapeHtml(label)}</td><td>${fmt.format(jobs.jobs[key][i])}</td></tr>`);
-    return `<strong>${fmt.format(Math.round(jobDensity(i)))} jobs/km²</strong><br>${escapeHtml(jobs.names[i])}` +
+    return `<strong>${fmt.format(Math.round(jobDensity(i)))} jobs/km²</strong><br>${stationInfo(zonePlaces[i])}${escapeHtml(jobs.names[i])}` +
         `<table class="zone-table">${rows.join("")}</table>` +
         `<span class="text-muted">Rounded by ONS</span>`;
 }
@@ -175,7 +245,7 @@ export function jobsLegend() {
     const category = jobs && jobs.categories.find(c => c.key === jobCategory);
     return `<div class="legend-title">Jobs per km², by workplace</div>` +
         (category ? `<div class="legend-subtitle">${escapeHtml(category.label)}, ${jobs.year}</div>` : "") +
-        densityScale(jobStopsFor(jobCategory), "160px") +
+        densityScale(jobStopsFor(jobCategory)) +
         (category ? `<div class="legend-note zone-note">${escapeHtml(category.covers)}</div>` : "");
 }
 
@@ -183,18 +253,14 @@ export function jobsLegend() {
 // The likely commuters from the homes in each zone and to the jobs there, worked out by
 // build_jobs: each end counts for more the more there is to travel to, or from, in reach.
 
-// In its own hue: ColorBrewer BuGn, extended darker.
-export const COMMUTE_STOPS = [
-    [25, "#e5f5f9"], [100, "#ccece6"], [250, "#99d8c9"], [1000, "#66c2a4"], [2500, "#41ae76"],
-    [5000, "#238b45"], [10000, "#006d2c"], [25000, "#00441b"], [100000, "#001f0d"],
-];
+export const COMMUTE_STOPS = [0, 25, 100, 250, 1000, 2500, 5000, 10000, 25000, 100000];
 export const commuteDensity = i => zoneDensity(jobs.commuters_from[i] + jobs.commuters_to[i], i);
 const percent = (part, whole) => whole ? `${Math.round(100 * part / whole)}%` : "&ndash;";
 
 export function commuteInfo({ i }) {
     const row = (label, count) => `<tr><td>${label}</td><td>${count}</td></tr>`;
     const residents = areas.zones.population[i];
-    return `<strong>${fmt.format(Math.round(commuteDensity(i)))} likely commuters/km²</strong><br>${escapeHtml(jobs.names[i])}` +
+    return `<strong>${fmt.format(Math.round(commuteDensity(i)))} likely commuters/km²</strong><br>${stationInfo(zonePlaces[i])}${escapeHtml(jobs.names[i])}` +
         `<table class="zone-table">` +
         row("Residents", fmt.format(residents)) +
         row("Weight of homes", percent(jobs.commuters_from[i], residents * jobs.workers_per_resident)) +
@@ -206,6 +272,6 @@ export function commuteInfo({ i }) {
 export function commuteLegend() {
     return `<div class="legend-title">Likely commuters per km²</div>` +
         `<div class="legend-subtitle">From homes and to jobs</div>` +
-        densityScale(COMMUTE_STOPS, "160px") +
+        densityScale(COMMUTE_STOPS) +
         `<div class="legend-note zone-note">Counts for more with more jobs or homes in reach, by how far people commute. Trips under 1.5 km are left out</div>`;
 }

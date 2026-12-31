@@ -120,6 +120,34 @@ export function railwayRowFilter(colouring, states) {
     return parts.length ? ["all", ...parts] : null;
 }
 
+// Whether a feature with these properties passes a filter, for the expressions used in this
+// file's filters: MapLibre only applies them to what it has loaded for the view.
+export function passesFilter(filter, properties) {
+    const value = e => {
+        if (!Array.isArray(e)) return e;
+        const [op, ...args] = e;
+        switch (op) {
+            case "all": return args.every(value);
+            case "any": return args.some(value);
+            case "!": return !value(args[0]);
+            case "has": return Object.hasOwn(properties, args[0]);
+            case "get": return properties[args[0]] ?? null;
+            case "literal": return args[0];
+            case "in": return value(args[1]).includes(value(args[0]));
+            case "to-number": {
+                const n = value(args[0]);
+                return n === null || Number.isNaN(Number(n)) ? value(args[1]) : Number(n);
+            }
+            case "==": return value(args[0]) === value(args[1]);
+            case "<": return value(args[0]) < value(args[1]);
+            case "<=": return value(args[0]) <= value(args[1]);
+            case ">=": return value(args[0]) >= value(args[1]);
+            default: throw new Error(`Unexpected filter ${JSON.stringify(e)}`);
+        }
+    };
+    return value(filter);
+}
+
 // Every colouring, from index.json's categories in their order (those marked picker: false
 // only name things in hover).
 export function railwayColourings(categories) {

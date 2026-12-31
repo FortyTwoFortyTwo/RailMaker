@@ -231,5 +231,5 @@ export function elevationLegend() {
     // Without the sea cover, heights below sea level aren't drawn.
     const stops = seaCover ? ELEVATION_STOPS : ELEVATION_STOPS.filter(([h]) => h >= 0);
     return `<div class="legend-title">Height above sea level</div>` +
-        gradientScale(stops.map(([h, c]) => [`${fmt.format(h)} m`, `rgb(${c.join(",")})`]), "180px");
+        gradientScale(stops.map(([h, c]) => [`${fmt.format(h)} m`, `rgb(${c.join(",")})`]));
 }

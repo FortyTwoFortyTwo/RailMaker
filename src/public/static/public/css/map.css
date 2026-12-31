@@ -51,7 +51,11 @@ html, body { height: 100%; margin: 0; }
 .map-legend .legend-row-off .swatch { opacity: 0.3; }
 .map-legend .legend-row-only { font-weight: 600; }
 .map-legend .legend-row-icon { margin-left: 6px; font-size: 11px; color: #666; }
-.gradient-scale { display: flex; gap: 6px; height: 160px; margin: 12px 0 8px; }
+/* Tall enough for a label at each stop */
+.gradient-scale {
+    display: flex; gap: 6px; margin: 12px 0 8px;
+    height: max(12em, calc((var(--stops) - 1) * 1.55em));
+}
 .gradient-bar { position: relative; width: 16px; border: 1px solid rgba(0, 0, 0, 0.15); }
 .gradient-labels {
     display: flex;
@@ -59,6 +63,14 @@ html, body { height: 100%; margin: 0; }
     justify-content: space-between;
     margin: -0.6em 0;
 }
+/* The areas' scale: how many up it, the distance from a station across */
+.distance-scale .gradient-scale { margin-bottom: 6px; }
+/* Wide enough for a label at each distance */
+.distance-scale .gradient-bar, .distance-labels { width: calc((var(--distances) - 1) * 1.7em); }
+.distance-layers > div { position: absolute; inset: 0; }
+/* Each centred under its place on the scale, whatever its width */
+.distance-labels { display: flex; justify-content: space-between; }
+.distance-labels > div { display: flex; justify-content: center; width: 0; white-space: nowrap; font-size: 12px; }
 .picker-filtered { margin-left: 6px; font-size: 11px; color: #666; }
 /* A smooth scale's range filter, picked by dragging along its gradient */
 [data-range-scale] { cursor: ns-resize; touch-action: none; user-select: none; }
