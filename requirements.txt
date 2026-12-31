@@ -4,7 +4,6 @@ django-templates-macros==0.3
 mysqlclient==2.2.8
 numpy==2.6.0
 osmium==4.4.0
-Pillow==12.3.0
 sqlparse==0.5.5
 tzdata==2025.3
 whitenoise==6.12.0

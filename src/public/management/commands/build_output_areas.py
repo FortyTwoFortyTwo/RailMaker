@@ -1,6 +1,8 @@
-"""Build census Output Area population density blocks for Great Britain.
+"""Build the map's areas for Great Britain, as polygons, with their census populations.
 
-Output Areas are the smallest areas the census publishes counts for (~300 people each).
+Output Areas are the smallest areas the census publishes counts for (~300 people each). They nest
+inside zones, the smallest areas other figures such as jobs come for (~1,500 people): Lower layer
+Super Output Areas in England & Wales, Data Zones in Scotland.
 
 Sources (Open Government Licence). Each run uses the newest release it can find:
   England & Wales (currently Census 2021)
@@ -14,23 +16,17 @@ Sources (Open Government Licence). Each run uses the newest release it can find:
     * The newest "outputareaYYYY_usualresidentpopulation.csv" from the same page. (The
       shapefile's own Popcount field is not the census usual resident count; it totals about
       108,000 fewer people.)
+    * The lookup from output areas to data zones, from the same page.
 
 Output, in public/static/public/data/oa/:
-  The areas are rasterised onto British National Grid rasters at several resolutions (LEVELS),
-  each in its own folder and split into square blocks so the map only downloads what's on
-  screen. Block (bx, by) covers eastings bx*block_size.. and northings by*block_size..; its
-  PNG's top row is the northern edge.
-
-  index.json   The manifest the map reads: for each level its folder, kind, cell and block
-               size, the zoom it is used from, and the blocks that exist; plus the census
-               each area code prefix (E, W, S) comes from.
-  25m/         Detail level, kind "areas", used when zoomed in:
-    {bx}_{by}.png    R,G = 16-bit area number within the block, 1-based (0 = no area: sea).
-    {bx}_{by}.json   {"codes": [...], "density": [...], "population": [...]} for those areas.
-  100m/, 500m/ Overview levels, kind "density", used zoomed out, where output areas are smaller
-               than a screen pixel:
-    {bx}_{by}.png    R,G = 16-bit people per km² (capped at 65,535; 0 = sea) of the output
-                     area at each cell's centre, i.e. what the detail level shows there.
+  index.json   The manifest the map reads: when this was built, the tiles there are, their zooms,
+               and the census each area code prefix (E, W, S) comes from.
+  zones.json   {"codes", "area" (km² of land), "population", "points" (easting and northing its
+               residents are around)}, one entry per zone.
+  zones/{z}/{x}/{y}.pbf   Vector tiles of the zones (see _tiles.py). Each is numbered by its place
+               in zones.json, from 1, so the map can colour it by any figure for it.
+  areas/{z}/{x}/{y}.pbf   The output areas, for zooming in to, each with its code, density (people
+               per km²) and population.
 
 Usage:
     python manage.py build_output_areas [--cache-dir DIR]
@@ -44,29 +40,31 @@ import csv
 import io
 import json
 import math
+import os
+import re
 import shutil
 import struct
 import tempfile
+import time
 import zipfile
 from array import array
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import nullcontext
+from itertools import chain
 from pathlib import Path
 
+import numpy as np
 from django.core.management.base import BaseCommand, CommandError
-from PIL import Image, ImageDraw, ImageMath
 
 from ._sources import (
     CACHE_DIR_HELP, DATA_DIR, download, fetch_json, field_matching, latest_arcgis_service, latest_link,
 )
+from ._tiles import Shapes, write_tiles
 
-# (folder, metres per cell, metres per block side, what each pixel holds, map zoom it's used from)
-# Each level is used from its zoom until the next, more detailed, level takes over.
-LEVELS = [
-    ("25m", 25, 25_000, "areas", 11),
-    ("100m", 100, 50_000, "density", 9),
-    ("500m", 500, 250_000, "density", 0),
-]
+# The zooms zones have tiles for, and output areas, in MapLibre's zooms: one less than the map's.
+# The last is enlarged for closer zooms.
+ZONE_ZOOMS = range(4, 11)
+AREA_ZOOMS = [10]
 
 # England & Wales: newest generalised, coastline-clipped OA boundaries, e.g. OA_2021_EW_BGC_V2_RUC.
 # Any month if one is given; the newest by year, then month, then version wins.
@@ -80,49 +78,26 @@ NOMIS_BULK = "https://www.nomisweb.co.uk/output/census/{year}/census{year}-{tabl
 NRS_GEOGRAPHY_PAGE = "https://www.nrscotland.gov.uk/publications/2022-census-geography-products"
 SCOTLAND_BOUNDARY_FILE = r"output-area-(\d{4})-mhw\.zip"
 SCOTLAND_POPULATION_FILE = r"outputarea(\d{4})_usualresidentpopulation\.csv"
+SCOTLAND_ZONE_LOOKUP = r"oa(\d{2})_dz\d{2}_iz\d{2}\.zip"
 
 OUTPUT_DIR = DATA_DIR / "oa"
 
 
-def signed_area(ring):
-    """Shoelace area of a flat [x0, y0, x1, y1, ...] ring; negative = clockwise."""
-    total = 0.0
-    n = len(ring)
-    for i in range(0, n - 2, 2):
-        total += ring[i] * ring[i + 3] - ring[i + 2] * ring[i + 1]
-    total += ring[n - 2] * ring[1] - ring[0] * ring[n - 1]
-    return total / 2
-
-
 class Area:
-    # zone_code and zone are the larger zone it's in and that zone's number, for build_jobs.
-    __slots__ = ("code", "density", "population", "rings", "bbox", "size", "zone_code", "zone")
+    __slots__ = ("code", "density", "population", "rings", "zone")
 
-    def __init__(self, code, density, population, rings, zone_code=None):
+    def __init__(self, code, density, population, rings, zone):
         self.code = code
-        self.zone_code = zone_code
-        self.zone = None
         self.density = density
         self.population = population
-        # (flat [e, n, e, n, ...] array in BNG metres, is_outer). Clockwise rings are outer
-        # boundaries, anticlockwise ones holes; worked out once here, not per block and level.
-        self.rings = [(r, signed_area(r) < 0) for r in rings if len(r) >= 6]
-        xs = [min(r[0::2]) for r in rings] + [max(r[0::2]) for r in rings]
-        ys = [min(r[1::2]) for r in rings] + [max(r[1::2]) for r in rings]
-        self.bbox = (min(xs), min(ys), max(xs), max(ys))
-        self.size = (self.bbox[2] - self.bbox[0]) * (self.bbox[3] - self.bbox[1])
-
-    def land_area(self):
-        """Square metres inside the boundary (holes run the other way, so they subtract)."""
-        return -sum(signed_area(ring) for ring, _ in self.rings)
-
-    def middle(self):
-        """(easting, northing) of the middle of its bounding box: near enough, being so small."""
-        return (self.bbox[0] + self.bbox[2]) / 2, (self.bbox[1] + self.bbox[3]) / 2
+        # Flat [e, n, e, n, ...] arrays in BNG metres, the first point again last. Clockwise
+        # rings are outer boundaries, anticlockwise ones holes.
+        self.rings = [r for r in rings if len(r) >= 8]
+        self.zone = zone  # its code
 
 
 class Command(BaseCommand):
-    help = "Download census Output Areas for GB and write population density blocks for the map."
+    help = "Download census output areas for GB and write them, and the zones they make, as tiles for the map."
 
     def add_arguments(self, parser):
         parser.add_argument("--cache-dir", help=CACHE_DIR_HELP)
@@ -135,18 +110,39 @@ class Command(BaseCommand):
             ew_areas, ew_year, scotland_areas, scotland_year = self.load_areas(Path(folder))
 
         areas = ew_areas + scotland_areas
-        census = {
-            "E": {"name": f"Census {ew_year}", "year": int(ew_year)},
-            "W": {"name": f"Census {ew_year}", "year": int(ew_year)},
-            "S": {"name": f"Scotland's Census {scotland_year}", "year": int(scotland_year)},
-        }
+        codes = sorted({area.zone for area in areas})
+        numbers = {code: i for i, code in enumerate(codes)}
+        zone_of = np.array([numbers[area.zone] for area in areas])
+        shapes = Shapes([area.rings for area in areas])
 
-        levels = self.write_levels(areas, OUTPUT_DIR)
-        (OUTPUT_DIR / "index.json").write_text(json.dumps({
-            "crs": "EPSG:27700",
-            "levels": levels,
-            "census": census,
-        }, separators=(",", ":")), encoding="utf-8")
+        if OUTPUT_DIR.exists():
+            shutil.rmtree(OUTPUT_DIR)
+        self.stdout.write(f"Drawing {len(codes):,} zones and {len(areas):,} output areas...")
+        with ProcessPoolExecutor(os.cpu_count()) as pool:
+            zone_tiles = self.write_tiles(pool, "zones", shapes, zone_of, ZONE_ZOOMS)
+            area_tiles = self.write_tiles(pool, "areas", shapes, np.arange(len(areas)), AREA_ZOOMS, [
+                {"code": area.code, "density": round(area.density), "population": area.population} for area in areas])
+
+        people = np.array([area.population for area in areas], float)
+        write_json(OUTPUT_DIR / "zones.json", {"codes": codes, **zone_figures(shapes, people, zone_of)})
+        write_json(OUTPUT_DIR / "index.json", {
+            "built": int(time.time()),
+            "tiles": {"zones": zone_tiles, "areas": area_tiles},
+            "zones_max_zoom": ZONE_ZOOMS[-1],
+            "areas_min_zoom": AREA_ZOOMS[0],
+            "areas_max_zoom": AREA_ZOOMS[-1],
+            "census": {
+                "E": {"name": f"Census {ew_year}", "year": int(ew_year)},
+                "W": {"name": f"Census {ew_year}", "year": int(ew_year)},
+                "S": {"name": f"Scotland's Census {scotland_year}", "year": int(scotland_year)},
+            },
+        })
+
+    def write_tiles(self, pool, layer, *args):
+        tiles, size = write_tiles(pool, OUTPUT_DIR / layer, layer, *args)
+        self.stdout.write(self.style.SUCCESS(
+            f"Wrote {len(tiles):,} tiles ({size / 1_048_576:.1f} MB) to {OUTPUT_DIR / layer}"))
+        return tiles
 
     def load_areas(self, cache):
         """Returns (England & Wales areas, their census year, Scottish areas, their census year)."""
@@ -201,7 +197,7 @@ class Command(BaseCommand):
                 if code not in density or code not in population:
                     missing += 1
                     continue
-                rings = [array("d", (c for point in ring for c in point[:2])) for ring in feature["geometry"]["rings"]]
+                rings = [array("d", chain.from_iterable(ring)) for ring in feature["geometry"]["rings"]]
                 areas.append(Area(code, density[code], population[code], rings, feature["attributes"][zone_field]))
         if len(areas) < count * 0.99:
             raise CommandError(f"Only {len(areas):,} of {count:,} England & Wales areas loaded.")
@@ -231,6 +227,8 @@ class Command(BaseCommand):
             NRS_GEOGRAPHY_PAGE, SCOTLAND_POPULATION_FILE, "Scottish output area populations")
         self.stdout.write(f"Scotland: {boundary_file}, {population_file}...")
 
+        zones = self.scotland_zones(cache)
+
         path = download(boundary_url, cache / boundary_file)
         with zipfile.ZipFile(path) as z:
             shp = [n for n in z.namelist() if n.lower().endswith(".shp")]
@@ -259,119 +257,39 @@ class Command(BaseCommand):
             sqkm = float(record["sqkm"] or 0)
             population = populations[record["code"]]
             density = population / sqkm if sqkm > 0 else 0.0
-            areas.append(Area(record["code"], round(density, 1), population, rings))
+            areas.append(Area(record["code"], round(density, 1), population, rings, zones[record["code"]]))
         if len(areas) < len(records) * 0.99:
             raise CommandError(f"Only {len(areas):,} of {len(records):,} Scottish areas matched population data.")
         self.stdout.write(f"Scotland: {len(areas):,} areas ({missing} without population data skipped).")
         return areas, match.group(1)
 
-    # ------------------------------------------------------------------ rasterise
-    def write_levels(self, areas, out_dir, kind=None):
-        """Write every level of blocks to out_dir, replacing what's there, each of its own kind
-        unless one is given. Returns the levels for the manifest."""
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        levels = []
-        for folder, cell_size, block_size, level_kind, min_zoom in LEVELS:
-            self.stdout.write(f"Rasterising {len(areas):,} output areas at {cell_size} m...")
-            blocks = self.write_level(areas, out_dir / folder, cell_size, block_size, kind or level_kind)
-            levels.append({
-                "folder": folder,
-                "kind": kind or level_kind,
-                "cell_size": cell_size,
-                "block_size": block_size,
-                "min_zoom": min_zoom,
-                "blocks": blocks,
-            })
-        return levels
-
-    def write_level(self, areas, out_dir, cell_size, block_size, kind):
-        """Rasterise every area at cell_size metres into block_size blocks in out_dir.
-
-        kind "areas": pixels hold block-local area numbers, plus a JSON of area details.
-        kind "density": pixels hold the area's density directly (overview levels).
-        kind "zones": pixels hold the number of the zone the area is in (for build_jobs).
-        Returns the keys of the blocks written.
-        """
-        block_px = block_size // cell_size
-        # The outline guarantees tiny areas get at least a pixel. Overviews sample each cell's
-        # centre instead, like the map does when zoomed out, so tiny areas aren't blown up to a
-        # whole cell.
-        outlined = cell_size == LEVELS[0][1]
-        blocks = {}
-        for index, area in enumerate(areas):
-            x0, y0, x1, y1 = area.bbox
-            for bx in range(int(x0 // block_size), int(x1 // block_size) + 1):
-                for by in range(int(y0 // block_size), int(y1 // block_size) + 1):
-                    blocks.setdefault((bx, by), []).append(index)
-
-        out_dir.mkdir(parents=True, exist_ok=True)
-        written = []
-        total_bytes = 0
-        for n, ((bx, by), members) in enumerate(sorted(blocks.items()), 1):
-            if kind == "areas" and len(members) > 65535:
-                raise CommandError(f"Block {bx}_{by} has {len(members)} areas; make the blocks smaller.")
-            # Big areas first, so an area enclosed by another (drawn as a hole) is painted on top.
-            members.sort(key=lambda i: -areas[i].size)
-
-            origin_e = bx * block_size
-            top_n = (by + 1) * block_size
-            # "I" = 32-bit integer pixels, so a fill can be an area number or a density.
-            image = Image.new("I", (block_px, block_px), 0)
-            draw = ImageDraw.Draw(image)
-            used = []
-            for i in members:
-                area = areas[i]
-                if kind == "areas":
-                    value = len(used) + 1
-                elif kind == "zones":
-                    value = area.zone
-                else:
-                    value = min(65535, max(1, round(area.density)))
-                drawn = False
-                for ring, is_outer in area.rings:
-                    # Pixel (i, j) covers [i, i+1); PIL samples pixel centres, hence the -0.5.
-                    points = [
-                        ((ring[k] - origin_e) / cell_size - 0.5, (top_n - ring[k + 1]) / cell_size - 0.5)
-                        for k in range(0, len(ring), 2)
-                    ]
-                    if is_outer:
-                        draw.polygon(points, fill=value, outline=value if outlined else None)
-                        drawn = True
-                    else:  # hole
-                        draw.polygon(points, fill=0)
-                if drawn:
-                    used.append(area)
-
-            if not image.getbbox():
-                continue  # nothing landed inside this block
-            key = f"{bx}_{by}"
-            png = out_dir / f"{key}.png"
-            to_rgb16(image).save(png, compress_level=9)
-            total_bytes += png.stat().st_size
-            if kind == "areas":
-                meta = out_dir / f"{key}.json"
-                meta.write_text(json.dumps({
-                    "codes": [a.code for a in used],
-                    "density": [round(a.density, 1) for a in used],
-                    "population": [a.population for a in used],
-                }, separators=(",", ":")), encoding="utf-8")
-                total_bytes += meta.stat().st_size
-            written.append(key)
-            if n % 100 == 0:
-                self.stdout.write(f"  {n}/{len(blocks)} blocks")
-
-        self.stdout.write(self.style.SUCCESS(
-            f"Wrote {len(written)} blocks ({total_bytes / 1_048_576:.1f} MB) to {out_dir}"
-        ))
-        return written
+    def scotland_zones(self, cache):
+        """{output area: data zone}."""
+        url, name, _ = latest_link(NRS_GEOGRAPHY_PAGE, SCOTLAND_ZONE_LOOKUP, "Scottish data zone lookup")
+        with zipfile.ZipFile(download(url, cache / name)) as z:
+            table = next((n for n in z.namelist() if re.search(r"OA\d+_DZ\d+_IZ\d+\.csv$", n, re.IGNORECASE)), None)
+            if table is None:
+                raise CommandError(f"No output area lookup in {name} ({z.namelist()}).")
+            rows = csv.reader(io.StringIO(z.read(table).decode("utf-8-sig")))
+            next(rows)
+            return {row[0]: row[1] for row in rows}
 
 
-def to_rgb16(image):
-    """32-bit integer image (values 0..65535) -> RGB with R = high byte, G = low byte, B = 0."""
-    high = ImageMath.lambda_eval(lambda a: a["v"] >> 8, v=image).convert("L")
-    low = ImageMath.lambda_eval(lambda a: a["v"] & 255, v=image).convert("L")
-    return Image.merge("RGB", (high, low, Image.new("L", image.size, 0)))
+def zone_figures(shapes, people, zone_of):
+    """What zones.json has for each zone, added up from its output areas."""
+    middles = shapes.middles()
+    weight = people + 1e-6  # so a zone nobody lives in still has a middle
+    points = np.stack([np.bincount(zone_of, weight * middles[:, axis]) for axis in (0, 1)], axis=1)
+    points /= np.bincount(zone_of, weight)[:, None]
+    return {
+        "area": (np.bincount(zone_of, shapes.square_metres()) / 1e6).round(4).tolist(),
+        "population": np.bincount(zone_of, people).astype(int).tolist(),
+        "points": points.round(1).tolist(),
+    }
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
 
 
 # ---------------------------------------------------------------- shapefile reading

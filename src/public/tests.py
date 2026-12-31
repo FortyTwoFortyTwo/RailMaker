@@ -12,7 +12,7 @@ from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
-from public.management.commands import _commuting, _sources, build_jobs
+from public.management.commands import _commuting, _sources, _tiles, build_jobs
 from public.management.commands._categories import (
     _RULES, CATEGORIES, CLASSIFIED, CUT_CATEGORIES, FILTERED_PROPS, RAILWAY_TAG_VALUES, SECTION_PROPS, TAGS,
     category_values, classify, copied_tags, cut_values, load_categories, map_categories, section_values,
@@ -46,7 +46,6 @@ class PageTests(TestCase):
         self.assertContains(response, "maplibre-gl-leaflet/leaflet-maplibre-gl.js")
         self.assertContains(response, "public/js/map.js")
         self.assertContains(response, "public/css/map.css")
-        self.assertContains(response, "public/js/osgb.js")
         self.assertContains(response, "public/data/gb_outline.geojson")
         self.assertContains(response, "public/data/oa/index.json")
         self.assertContains(response, "public/data/jobs/index.json")
@@ -62,7 +61,7 @@ class PageTests(TestCase):
     def test_map_code_files_exist(self):
         for path in ("leaflet/leaflet.js", "maplibre/maplibre-gl.js", "maplibre/maplibre-gl.css",
                      "maplibre-gl-leaflet/leaflet-maplibre-gl.js",
-                     "public/js/map.js", "public/css/map.css", "public/js/osgb.js"):
+                     "public/js/map.js", "public/css/map.css"):
             with self.subTest(path=path):
                 self.assertIsNotNone(finders.find(path))
 
@@ -74,18 +73,21 @@ class MapDataTests(SimpleTestCase):
             with self.subTest(path=path):
                 self.assertIsNotNone(finders.find(path))
 
-    def test_output_area_blocks_listed_in_index_exist(self):
+    def test_area_tiles_listed_in_index_exist(self):
         index = json.loads(OA_INDEX.read_text(encoding="utf-8"))
-        self.assertEqual({level["kind"] for level in index["levels"]}, {"areas", "density"})
         self.assertEqual(set(index["census"]), {"E", "W", "S"})
-        for level in index["levels"]:
-            folder = f"public/data/oa/{level['folder']}"
-            with self.subTest(folder=folder):
-                self.assertTrue(level["blocks"])
-                extensions = ("png", "json") if level["kind"] == "areas" else ("png",)
-                for key in level["blocks"]:
-                    for ext in extensions:
-                        self.assertIsNotNone(finders.find(f"{folder}/{key}.{ext}"), f"{folder}/{key}.{ext}")
+        self.assertEqual(set(index["tiles"]), {"zones", "areas"})
+        for layer, tiles in index["tiles"].items():
+            self.assertTrue(tiles)
+            for tile in tiles:
+                self.assertTrue((OA_INDEX.parent / layer / f"{tile}.pbf").exists(), f"{layer}/{tile}")
+
+    def test_every_zone_has_figures(self):
+        zones = json.loads((OA_INDEX.parent / "zones.json").read_text(encoding="utf-8"))
+        self.assertEqual({code[0] for code in zones["codes"]}, {"E", "W", "S"})
+        for figures in ("area", "population", "points"):
+            self.assertEqual(len(zones[figures]), len(zones["codes"]), figures)
+        self.assertGreater(min(zones["area"]), 0)
 
 
 @unittest.skipUnless(RAILWAYS_BUILT, "railway data not built; run `py manage.py build_railways`")
@@ -785,40 +787,105 @@ class TrackGroupingTests(SimpleTestCase):
         self.assertEqual([p["tracks"] for p in props], [1])
 
 
-@unittest.skipUnless(finders.find("public/data/jobs/index.json"), "jobs data not built; run `py manage.py build_jobs`")
+@unittest.skipUnless(MAP_DATA_BUILT and finders.find("public/data/jobs/index.json"), "jobs data not built; run `py manage.py build_jobs`")
 class JobsDataTests(SimpleTestCase):
     def setUp(self):
-        folder = Path(finders.find("public/data/jobs/index.json")).parent
-        self.folder = folder
-        self.index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
-        self.zones = json.loads((folder / "zones.json").read_text(encoding="utf-8"))
-
-    def test_blocks_listed_in_index_exist(self):
-        for level in self.index["levels"]:
-            self.assertEqual(level["kind"], "zones")
-            self.assertTrue(level["blocks"])
-            for key in level["blocks"]:
-                self.assertTrue((self.folder / level["folder"] / f"{key}.png").exists(), key)
+        self.jobs = json.loads(Path(finders.find("public/data/jobs/index.json")).read_text(encoding="utf-8"))
+        self.zones = json.loads((OA_INDEX.parent / "zones.json").read_text(encoding="utf-8"))
 
     def test_every_zone_has_a_value_for_every_category(self):
-        count = len(self.zones["codes"])
-        self.assertEqual({code[0] for code in self.zones["codes"]}, {"E", "W", "S"})
-        self.assertEqual(set(self.zones["jobs"]), {c["key"] for c in self.index["categories"]})
-        for values in (self.zones["names"], self.zones["area"], self.zones["population"],
-                       self.zones["commuters_from"], self.zones["commuters_to"], *self.zones["jobs"].values()):
-            self.assertEqual(len(values), count)
-        self.assertGreater(min(self.zones["area"]), 0)
+        self.assertEqual(set(self.jobs["jobs"]), {c["key"] for c in self.jobs["categories"]})
+        for values in (self.jobs["names"], self.jobs["commuters_from"], self.jobs["commuters_to"],
+                       *self.jobs["jobs"].values()):
+            self.assertEqual(len(values), len(self.zones["codes"]))
 
     def test_likely_commuters_are_some_of_the_workers_and_jobs(self):
-        ratio = self.index["workers_per_resident"]
-        for people, jobs, leaving, arriving in zip(self.zones["population"], self.zones["jobs"]["all"],
-                                                   self.zones["commuters_from"], self.zones["commuters_to"]):
+        ratio = self.jobs["workers_per_resident"]
+        for people, jobs, leaving, arriving in zip(self.zones["population"], self.jobs["jobs"]["all"],
+                                                   self.jobs["commuters_from"], self.jobs["commuters_to"]):
             self.assertTrue(0 <= leaving <= people * ratio + 1)
             self.assertTrue(0 <= arriving <= jobs)
 
     def test_the_city_of_london_has_the_most_jobs(self):
-        jobs = self.zones["jobs"]["all"]
-        self.assertIn("City of London", self.zones["names"][jobs.index(max(jobs))])
+        jobs = self.jobs["jobs"]["all"]
+        self.assertIn("City of London", self.jobs["names"][jobs.index(max(jobs))])
+
+
+def square(x, y, size, hole=False):
+    """A square ring in metres from its bottom left corner: clockwise, or anticlockwise for a hole."""
+    ring = [(x, y), (x, y + size), (x + size, y + size), (x + size, y), (x, y)]
+    return [value for point in (ring[::-1] if hole else ring) for value in point]
+
+
+class ReachTests(SimpleTestCase):
+    def test_leaving_out_what_is_too_far_changes_nothing(self):
+        # Against every pair, over an area several times wider than anyone commutes.
+        random = np.random.default_rng(1)
+        points, area_km2 = random.uniform(0, 400_000, (700, 2)), random.uniform(0.1, 50, 700)
+        counts = random.uniform(0, 1000, (700, 2))
+        curve = np.append(np.linspace(1, 0.1, 1001), 0.0)
+        steps = np.rint(_commuting.distances(points, area_km2, 0, 700) / _commuting.STEP_KM).astype(int)
+        expected = curve[np.minimum(steps, len(curve) - 1)] @ counts
+        np.testing.assert_allclose(_commuting.in_reach(points, area_km2, counts, curve), expected, rtol=1e-12)
+
+
+class TileTests(SimpleTestCase):
+    def polygons(self, areas, shape_of, zoom=10):
+        shape, start, end = _tiles.Shapes(areas).snapped(zoom, 1, np.array(shape_of))
+        return {n: _tiles.outline(zip(start[shape == n].tolist(), end[shape == n].tolist())) for n in set(shape.tolist())}
+
+    def test_grid_references_to_web_mercator(self):
+        # Ordnance Survey's own worked example: Caister Water Tower, its WGS84 position.
+        x, y = _tiles.bng_to_mercator(np.array([651409.903]), np.array([313177.270]))
+        self.assertAlmostEqual((x[0] - 0.5) * 360, 1.716038, places=4)
+        self.assertAlmostEqual(math.degrees(math.atan(math.sinh((0.5 - y[0]) * 2 * math.pi))), 52.657979, places=4)
+
+    def test_sizes_and_middles(self):
+        with_hole = [square(500_000, 200_000, 3000), square(501_000, 201_000, 1000, hole=True)]
+        shapes = _tiles.Shapes([with_hole, [square(400_000, 300_000, 500)]])
+        self.assertEqual(shapes.square_metres().tolist(), [8_000_000, 250_000])
+        self.assertEqual(shapes.middles().tolist(), [[501_500, 201_500], [400_250, 300_250]])
+
+    def test_neighbours_in_one_shape_merge(self):
+        # The left square's right side is the right one's left side.
+        areas = [[square(500_000, 200_000, 1000)], [square(501_000, 200_000, 1000)]]
+        merged = self.polygons(areas, [0, 0])
+        self.assertEqual([len(polygon) for polygon in merged[0]], [1])
+        apart = self.polygons(areas, [0, 1])
+        area = {n: _tiles.doubled_area(polygons[0][0]) for n, polygons in apart.items()}
+        self.assertEqual(_tiles.doubled_area(merged[0][0][0]), area[0] + area[1])
+        shared = set(apart[0][0][0]) & set(apart[1][0][0])
+        self.assertEqual(len(shared), 2)  # no gap between them
+
+    def test_holes_go_with_the_polygon_around_them(self):
+        around = [square(500_000, 200_000, 3000), square(501_000, 201_000, 1000, hole=True)]
+        elsewhere = [square(520_000, 200_000, 4000)]
+        polygons = self.polygons([around + elsewhere], [0])[0]
+        self.assertEqual(sorted(len(polygon) for polygon in polygons), [1, 2])
+        # Filled by another area of the same shape, the hole goes.
+        polygons = self.polygons([around, [square(501_000, 201_000, 1000)]], [0, 0])[0]
+        self.assertEqual([len(polygon) for polygon in polygons], [1])
+
+    def test_every_ring_closes_when_edges_land_on_each_other(self):
+        # Two parts of a shape that simplifying has laid over each other, sharing some edges.
+        areas = [[square(500_000, 200_000, 1000)], [square(500_000, 200_000, 1000)]]
+        polygons = self.polygons(areas, [0, 0])[0]
+        self.assertEqual([len(polygon[0]) for polygon in polygons], [4, 4])
+
+    def test_shapes_too_small_to_see_are_left_out(self):
+        areas = [[square(500_000, 200_000, 1)], [square(400_000, 200_000, 50_000)]]
+        self.assertEqual(set(self.polygons(areas, [0, 1], zoom=4)), {1})
+
+    def test_a_polygon_is_cut_between_the_tiles_it_touches(self):
+        size, buffer = _tiles.EXTENT, _tiles.BUFFER
+        tiles = _tiles.cut([[[(size - 1000, 500), (size + 1000, 500), (size + 1000, 900), (size - 1000, 900)]]])
+        self.assertEqual(set(tiles), {(0, 0), (1, 0)})
+        self.assertEqual(max(x for x, _ in tiles[0, 0][0][0]), size + buffer)
+        self.assertEqual(min(x for x, _ in tiles[1, 0][0][0]), -buffer)
+
+    def test_drawing_commands(self):
+        # The vector tile specification's example polygon, whose commands it gives.
+        self.assertEqual(list(_tiles.geometry([[[(3, 6), (8, 12), (20, 34)]]])), [9, 6, 12, 18, 10, 12, 24, 44, 15])
 
 
 class CommutingTests(SimpleTestCase):

@@ -1,27 +1,19 @@
-"""Build blocks of jobs by place of work for Great Britain, and of likely commuting: where
-people travel to work, and where homes and jobs are in reach of each other.
+"""Work out the jobs and likely commuting in each of the map's zones: where people travel to work,
+and where homes and jobs are in reach of each other. Run build_output_areas first: it makes the
+zones.
 
 Sources (Open Government Licence). Each run uses the newest release it can find:
   * Jobs: the Business Register and Employment Survey (BRES, ONS), open access on Nomis, for
-    each Lower layer Super Output Area (England & Wales) and Data Zone (Scotland), by industry.
-    Counts are of people employed at workplaces there, rounded by ONS, and leave out farms.
-  * Boundaries: the census output areas build_output_areas uses, which nest exactly inside
-    those zones. Land areas are measured from them.
-  * Scotland's output area to data zone lookup, from the NRS census geography products page.
-  * Residents: the census counts build_output_areas uses.
+    each zone, by industry. Counts are of people employed at workplaces there, rounded by ONS,
+    and leave out farms.
   * Commutes: the 2011 census's flows between homes and workplaces in England & Wales, bulk
     download from Nomis, for how likely commutes of each distance are (see _commuting.py).
 
 Output, in public/static/public/data/jobs/:
-  index.json   The manifest the map reads: the levels (as for the output areas, all of kind
-               "zones"), the year of the jobs data, the job categories and the workers per
-               resident the likely commuters are based on.
-  zones.json   {"codes", "names", "area" (km²), "jobs": {category: [...]}, "population",
-               "commuters_from", "commuters_to"}, one entry per zone. The last two are the likely
-               commuters from the homes there and to the jobs there.
-  25m/, 100m/, 500m/
-    {bx}_{by}.png    R,G = 16-bit zone number, 1-based (0 = none: sea): the entry in zones.json.
-                     Numbers are the same in every block, so one table colours them all.
+  index.json   The year of the jobs data, the job categories and the workers per resident the
+               likely commuters are based on; then, with an entry for each zone in zones.json,
+               "names", "jobs" ({category: [...]}), and "commuters_from" and "commuters_to", the
+               likely commuters from the homes there and to the jobs there.
 
 Usage:
     python manage.py build_jobs [--cache-dir DIR]
@@ -31,6 +23,7 @@ import csv
 import io
 import json
 import re
+import shutil
 import tempfile
 import zipfile
 import zlib
@@ -42,14 +35,13 @@ import numpy as np
 from django.core.management.base import BaseCommand, CommandError
 
 from ._commuting import BAND_EDGES, likelihood_by_distance, likely_commuters
-from ._sources import CACHE_DIR_HELP, DATA_DIR, download, fetch_json, latest_link
-from .build_output_areas import NRS_GEOGRAPHY_PAGE, Command as OutputAreas
+from ._sources import CACHE_DIR_HELP, DATA_DIR, download, fetch_json
+from .build_output_areas import OUTPUT_DIR as ZONES_DIR, write_json
 
 BRES = "https://www.nomisweb.co.uk/api/v01/dataset/NM_189_1"
 # Nomis's own names for the zones, by the census year the boundaries belong to.
 EW_ZONES = "{year} super output areas - lower layer"
 SCOTLAND_ZONES = "{year} scottish data zones"
-SCOTLAND_LOOKUP = r"oa(\d{2})_dz\d{2}_iz\d{2}\.zip"
 # The 2011 census's flows are between middle layer areas. Most kept their code and extent in the
 # 2021 census, whose zones are named after the one they're in: "Hartlepool 001A".
 COMMUTES = "https://www.nomisweb.co.uk/output/census/2011/wu03ew_msoa.zip"
@@ -147,110 +139,86 @@ class Bres:
 
 
 class Command(BaseCommand):
-    help = "Download jobs by place of work and industry for GB and write blocks of them for the map."
+    help = "Download jobs by place of work and industry for GB, and work out the likely commuting, for the map."
 
     def add_arguments(self, parser):
         parser.add_argument("--cache-dir", help=CACHE_DIR_HELP)
 
     def handle(self, *args, **options):
+        zones_file = ZONES_DIR / "zones.json"
+        if not zones_file.exists():
+            raise CommandError("The map's zones aren't built: run build_output_areas first.")
+        zones = json.loads(zones_file.read_text(encoding="utf-8"))
+        census = json.loads((ZONES_DIR / "index.json").read_text(encoding="utf-8"))["census"]
+        codes = zones["codes"]
+
         cache_dir = options["cache_dir"]
-        output_areas = OutputAreas(stdout=self.stdout, stderr=self.stderr)
         with nullcontext(cache_dir) if cache_dir else tempfile.TemporaryDirectory(prefix="railmaker-jobs-") as folder:
-            ew_areas, ew_year, scotland_areas, scotland_year = output_areas.load_areas(Path(folder))
-            self.set_data_zones(Path(folder), scotland_areas)
             bres = Bres(Path(folder))
             self.stdout.write(f"Jobs: {len(CATEGORIES)} categories from Nomis...")
+            ew_year = census["E"]["year"]
             year, names, jobs = self.load_jobs(bres, [
-                EW_ZONES.format(year=ew_year), SCOTLAND_ZONES.format(year=scotland_year)])
+                EW_ZONES.format(year=ew_year), SCOTLAND_ZONES.format(year=census["S"]["year"])])
             middle_areas = {row["GEOGRAPHY_NAME"]: row["GEOGRAPHY_CODE"]
                             for row in bres.rows(MIDDLE_AREAS.format(year=ew_year), None)}
             commutes = self.load_commutes(Path(folder))
-        areas = ew_areas + scotland_areas
 
-        # Number the zones, and measure each from its output areas.
-        codes = sorted({area.zone_code for area in areas})
-        if len(codes) > 65535:
-            raise CommandError(f"{len(codes):,} zones don't fit in 16 bits.")
         without_jobs = [code for code in codes if code not in names]
         if len(without_jobs) > len(codes) * 0.01:
             raise CommandError(f"{len(without_jobs):,} of {len(codes):,} zones have no jobs data.")
-        numbers = {code: i for i, code in enumerate(codes, 1)}
-        square_metres = [0.0] * len(codes)
-        for area in areas:
-            area.zone = numbers[area.zone_code]
-            square_metres[area.zone - 1] += area.land_area()
-        square_km = np.array(square_metres) / 1e6
-        points, residents = zone_points(areas, len(codes))
-        zone_jobs = np.array([jobs["all"].get(code, 0) for code in codes], float)
 
         self.stdout.write("Working out the likely commuting...")
+        points, square_km = np.array(zones["points"]), np.array(zones["area"])
+        residents = np.array(zones["population"], float)
+        zone_jobs = np.array([jobs["all"].get(code, 0) for code in codes], float)
         curve = self.commuting_curve(
             [middle_areas.get(names.get(code, "")[:-1]) for code in codes], points, square_km, residents, commutes)
         commuters_from, commuters_to = likely_commuters(points, square_km, residents, zone_jobs, curve)
 
-        levels = output_areas.write_levels(areas, OUTPUT_DIR, "zones")
-        write_json(OUTPUT_DIR / "zones.json", {
-            "codes": codes,
-            "names": [names.get(code, code) for code in codes],
-            "area": [round(km2, 4) for km2 in square_km.tolist()],
-            "jobs": {key: [counts.get(code, 0) for code in codes] for key, counts in jobs.items()},
-            "population": [int(n) for n in residents],
-            "commuters_from": [round(n) for n in commuters_from.tolist()],
-            "commuters_to": [round(n) for n in commuters_to.tolist()],
-        })
+        if OUTPUT_DIR.exists():
+            shutil.rmtree(OUTPUT_DIR)
+        OUTPUT_DIR.mkdir(parents=True)
         write_json(OUTPUT_DIR / "index.json", {
-            "crs": "EPSG:27700",
-            "levels": levels,
             "year": year,
             "workers_per_resident": round(float(zone_jobs.sum() / residents.sum()), 4),
             "categories": [{"key": key, "label": label, "covers": covers} for key, label, covers, _ in CATEGORIES],
+            "names": [names.get(code, code) for code in codes],
+            "jobs": {key: [counts.get(code, 0) for code in codes] for key, counts in jobs.items()},
+            "commuters_from": [round(n) for n in commuters_from.tolist()],
+            "commuters_to": [round(n) for n in commuters_to.tolist()],
         })
         self.stdout.write(self.style.SUCCESS(f"Wrote {sum(jobs['all'].values()):,} jobs ({year}) in {len(codes):,} zones."))
 
     def load_commutes(self, cache):
-        """[(home area, workplace area, people)] for those who travel to work."""
+        """The (home areas, workplace areas, people) of those who travel to work, as arrays."""
         path = download(COMMUTES, cache / "wu03ew_msoa.zip")
         with zipfile.ZipFile(path) as z, z.open("wu03ew_msoa.csv") as f:
-            rows = csv.reader(io.TextIOWrapper(f, encoding="utf-8-sig"))
-            next(rows)  # home, workplace, everyone, those working at home, ...
-            return [(row[0], row[1], int(row[2]) - int(row[3])) for row in rows]
+            # The first columns: home, workplace, everyone, those working at home.
+            rows = np.loadtxt(io.TextIOWrapper(f, encoding="utf-8-sig"), delimiter=",", skiprows=1, quotechar='"',
+                              usecols=range(4), dtype=[("home", "U9"), ("work", "U9"), ("all", int), ("at_home", int)])
+        return rows["home"], rows["work"], rows["all"] - rows["at_home"]
 
     def commuting_curve(self, zone_middles, middles, square_km, residents, commutes):
         """The likelihood of commuting by distance, from the 2011 flows between middle areas."""
-        numbers = {code: i for i, code in enumerate(sorted({code for code in zone_middles if code}))}
         zones = np.array([i for i, code in enumerate(zone_middles) if code])
-        member_of = np.array([numbers[zone_middles[i]] for i in zones])
-        count = len(numbers)
+        areas, member_of = np.unique([zone_middles[i] for i in zones], return_inverse=True)
+        count = len(areas)
         people = np.maximum(np.bincount(member_of, residents[zones], count), 1)
         points = np.stack([
             np.bincount(member_of, residents[zones] * middles[zones, axis], count) / people for axis in (0, 1)], axis=1)
-        flows = [(numbers[a], numbers[b], n) for a, b, n in commutes if a in numbers and b in numbers]
-        kept = sum(n for _, _, n in flows)
+
+        homes, workplaces, trips = commutes
+        kept = np.isin(homes, areas) & np.isin(workplaces, areas)
         # Workplaces abroad, offshore, in Scotland or with no fixed place aren't areas.
-        total = sum(n for _, b, n in commutes if b.startswith(("E02", "W02")))
-        if kept < total * 0.9:
-            raise CommandError(f"Only {kept:,} of {total:,} commutes are between areas that still exist.")
-        homes, workplaces, trips = (np.array(column) for column in zip(*flows))
+        total = trips[np.char.startswith(workplaces, "E02") | np.char.startswith(workplaces, "W02")].sum()
+        homes, workplaces, trips = np.searchsorted(areas, homes[kept]), np.searchsorted(areas, workplaces[kept]), trips[kept]
+        if trips.sum() < total * 0.9:
+            raise CommandError(f"Only {trips.sum():,} of {total:,} commutes are between areas that still exist.")
         curve = likelihood_by_distance(
             points, np.bincount(member_of, square_km[zones], count), homes, workplaces, trips.astype(float))
         shown = ", ".join(f"{km} km {curve[km * 10] * 100:.3g}%" for km in (2, 5, 10, 20, 30, 50, 80))
-        self.stdout.write(f"Commuting by distance, from {kept:,} of {total:,} commutes, against {BAND_EDGES[0]} km: {shown}")
+        self.stdout.write(f"Commuting by distance, from {trips.sum():,} of {total:,} commutes, against {BAND_EDGES[0]} km: {shown}")
         return curve
-
-    def set_data_zones(self, cache, areas):
-        """Give each Scottish output area the code of its data zone."""
-        url, name, _ = latest_link(NRS_GEOGRAPHY_PAGE, SCOTLAND_LOOKUP, "Scottish data zone lookup")
-        with zipfile.ZipFile(download(url, cache / name)) as z:
-            table = next((n for n in z.namelist() if re.search(r"OA\d+_DZ\d+_IZ\d+\.csv$", n, re.IGNORECASE)), None)
-            if table is None:
-                raise CommandError(f"No output area lookup in {name} ({z.namelist()}).")
-            rows = csv.reader(io.StringIO(z.read(table).decode("utf-8-sig")))
-            next(rows)
-            zones = {row[0]: row[1] for row in rows}
-        for area in areas:
-            if area.code not in zones:
-                raise CommandError(f"Output area {area.code} isn't in {name}.")
-            area.zone_code = zones[area.code]
 
     def load_jobs(self, bres, zone_types):
         """Returns (year, {zone: name}, {category: {zone: jobs}})."""
@@ -271,18 +239,3 @@ class Command(BaseCommand):
             if len(counts) != len(names):
                 raise CommandError(f"Only {len(counts):,} of {len(names):,} zones have {key} jobs.")
         return int(years.pop()), names, jobs
-
-
-def zone_points(areas, count):
-    """(the point in each zone its residents are around, how many they are)."""
-    zone = np.array([area.zone - 1 for area in areas])
-    people = np.array([area.population for area in areas], float)
-    middles = np.array([area.middle() for area in areas])
-    weight = people + 1e-6  # so a zone nobody lives in still has a middle
-    total = np.bincount(zone, weight, count)
-    points = np.stack([np.bincount(zone, weight * middles[:, axis], count) / total for axis in (0, 1)], axis=1)
-    return points, np.bincount(zone, people, count)
-
-
-def write_json(path, data):
-    path.write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")

@@ -315,12 +315,10 @@
         return ctx.getImageData(0, 0, img.width, img.height).data;
     }
 
-    // Least-recently-used cache: get() refreshes an entry; set() evicts the oldest past limit,
-    // calling onEvict(key) for it.
+    // Least-recently-used cache: get() refreshes an entry; set() drops the oldest past limit.
     class LruCache {
-        constructor(limit, onEvict = () => {}) {
+        constructor(limit) {
             this.limit = limit;
-            this.onEvict = onEvict;
             this.entries = new Map();
         }
         get(key) {
@@ -339,7 +337,7 @@
             return this.entries.has(key);
         }
         delete(key) {
-            if (this.entries.delete(key)) this.onEvict(key);
+            this.entries.delete(key);
         }
     }
 
@@ -406,36 +404,6 @@
     const legend = panel("bottomright", "map-legend");
     const info = panel("bottomright", "map-info");
     map.on("mouseout", info.hide);
-
-    // ------------------------------------------------------ population density
-    // ColorBrewer YlOrRd as a continuous scale, extended with a darker red for the densest
-    // areas: [people per km², colour], blended between neighbouring stops on a log scale
-    // (densities span four orders of magnitude), and held at the end colours beyond the
-    // first and last.
-    const logStops = stops =>
-        stops.map(([v, hex]) => [Math.log(v), [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)), v, hex]);
-    const DENSITY_STOPS = logStops([
-        [10, "#ffffcc"], [50, "#ffeda0"], [100, "#fed976"], [250, "#feb24c"], [500, "#fd8d3c"],
-        [1000, "#fc4e2a"], [2500, "#e31a1c"], [5000, "#bd0026"], [10000, "#800026"], [25000, "#4a0016"],
-    ]);
-
-    // Writes a density's colour on a scale to out[o..o+3], opaque.
-    function densityRgba(value, out, o, stops = DENSITY_STOPS) {
-        const x = Math.log(Math.max(value, 1e-9));
-        const last = stops.length - 1;
-        let s = 0;
-        while (s < last - 1 && x > stops[s + 1][0]) s++;
-        const [x0, c0] = stops[s];
-        const [x1, c1] = stops[s + 1];
-        const t = Math.min(Math.max((x - x0) / (x1 - x0), 0), 1);
-        for (let k = 0; k < 3; k++) out[o + k] = Math.round(c0[k] + (c1[k] - c0[k]) * t);
-        out[o + 3] = 255;
-    }
-
-    // RGBA of every 16-bit density value, for the overview levels' per-pixel lookups;
-    // 0 (no area) is transparent.
-    const DENSITY_LUT = new Uint8Array(65536 * 4);
-    for (let v = 1; v < 65536; v++) densityRgba(v, DENSITY_LUT, v * 4);
 
     // ---------------------------------------------------- Great Britain outline
     // Used to limit the elevation colours to GB. The ultra-generalised boundaries cut corners
@@ -675,289 +643,149 @@
             `<div class="gradient-labels">${labels}</div></div>`;
     }
 
-    // -------------------------------------- map pixels -> British National Grid
-    // Converting every pixel exactly is wasteful; convert a lattice every LATTICE_STEP pixels
-    // and interpolate between them. The error is well under a metre at the zooms where 25 m
-    // output-area cells are drawn, and a few metres fully zoomed out.
-    const LATTICE_STEP = 8;
-    const LATTICE_SIZE = TILE / LATTICE_STEP + 1;
+    // -------------------------------------------------- areas: zones and output areas
+    // The country's areas as polygons, in vector tiles built by build_output_areas and drawn by
+    // a MapLibre map of their own, over the base map's areas and under its roads:
+    //   zones: LSOAs (England and Wales) and data zones (Scotland), ~1,500 people each, numbered
+    //     from 1 by their place in zones.json. They're coloured by a value given to each here in
+    //     the browser (its feature state), so colouring them by something else needs no new tiles.
+    //   areas: census output areas, ~300 people each, for population when zoomed in. Each has its
+    //     own code, density and population.
+    const AREAS_ATTRIBUTION = "Population: ONS Census (England &amp; Wales), NRS Scotland&rsquo;s Census &middot; Area boundaries: ONS, NRS &middot; Contains OS data &copy; Crown copyright and database right";
+    const JOBS_ATTRIBUTION = "Jobs: ONS Business Register and Employment Survey (Nomis)";
 
-    // Easting/northing at every LATTICE_STEP pixels of a map tile.
-    function tileLattice(coords) {
-        const lattice = new Float64Array(LATTICE_SIZE * LATTICE_SIZE * 2);
-        for (let j = 0; j < LATTICE_SIZE; j++) {
-            for (let i = 0; i < LATTICE_SIZE; i++) {
-                const point = L.point(coords.x * TILE + i * LATTICE_STEP, coords.y * TILE + j * LATTICE_STEP);
-                const latlng = L.CRS.EPSG3857.pointToLatLng(point, coords.z);
-                const [e, n] = OSGB.fromLatLng(latlng.lat, latlng.lng);
-                const k = (j * LATTICE_SIZE + i) * 2;
-                lattice[k] = e;
-                lattice[k + 1] = n;
-            }
-        }
-        return lattice;
-    }
+    map.createPane("areas");
+    map.getPane("areas").style.zIndex = 205;
+    // Faded as a whole, not per area, or the outlines that smooth the edges would show.
+    map.getPane("areas").style.opacity = 0.8;
+    map.getPane("areas").style.pointerEvents = "none";
 
-    // ------------------------------------------- population: census output areas
-    // Output Areas, the smallest areas the census publishes counts for, rasterised at build
-    // time onto British National Grid rasters and split into square blocks. Only the blocks on
-    // screen are downloaded.
-    //
-    // The build's index.json lists the levels, each used from its min_zoom up to the next:
-    //   kind "areas" (detail): pixels are area numbers (R,G = 16-bit, 1-based, 0 = none), with
-    //     a JSON per block of those areas' codes, densities and populations.
-    //   kind "density" (overviews): pixels hold the density of the output area at each cell's
-    //     centre, i.e. what the detail level would show there. Zoomed out, output areas are
-    //     smaller than a screen pixel, so this saves loading every detail block.
-    //   kind "zones" (jobs and commuting, at every level): pixels are zone numbers that mean the same
-    //     in every block, coloured from one table (see zoneColours below).
-    // It also names the census each area code prefix (E, W, S) comes from.
-    const OA_ATTRIBUTION = "Population: ONS Census (England &amp; Wales), NRS Scotland&rsquo;s Census &middot; Output area boundaries: ONS, NRS &middot; Contains OS data &copy; Crown copyright and database right";
-
-    // Decoded blocks kept per level, enough for a screen or two at that level's zooms.
-    // Detail blocks are ~2 MB each decoded; overview blocks ~0.5 MB.
-    const OA_CACHE_LIMIT = { areas: 32, density: 64, zones: 48 };
-
-    // The manifest, with levels most detailed first and each level's zoom range filled in.
-    // Each level gets a block cache: "bx_by" -> Promise<block>, and "bx_by" -> block once
-    // loaded (for hover's synchronous lookups).
-    const loadBlockManifest = (url, what) => fetchJson(url, what).then(manifest => {
-        const sorted = manifest.levels.slice().sort((a, b) => b.min_zoom - a.min_zoom);
-        const levels = sorted.map((level, i) => {
-            const loaded = new Map();
-            return {
-                ...level,
-                maxZoom: i === 0 ? map.getMaxZoom() : sorted[i - 1].min_zoom - 1,
-                available: new Set(level.blocks),
-                base: new URL(`${level.folder}/`, url),
-                loaded,
-                cache: new LruCache(OA_CACHE_LIMIT[level.kind] || 32, key => loaded.delete(key)),
-            };
+    // The tiles there are; others are sea, and answered as empty rather than asked for.
+    maplibregl.addProtocol("areas", ({ url }, { signal }) => {
+        const [layer, tile] = url.slice("areas://".length).split(/\/(.*)/);
+        if (!areas.tiles[layer].has(tile)) return Promise.resolve({ data: new ArrayBuffer(0) });
+        return fetch(new URL(`${layer}/${tile}.pbf?v=${areas.built}`, OUTPUT_AREAS_URL), { signal }).then(r => {
+            if (!r.ok) throw new Error(`Map areas ${layer}/${tile} failed to load (${r.status})`);
+            return r.arrayBuffer().then(data => ({ data }));
         });
-        return { ...manifest, levels };
-    });
-    let oaManifest = null; // set once loaded, for hover and the legend
-
-    function loadOaBlock(level, key) {
-        return cachedLoad(level.cache, key, () => decodeOaBlock(level, key));
-    }
-
-    function decodeOaBlock(level, key) {
-        const metaPromise = level.kind === "areas"
-            ? fetchJson(new URL(`${key}.json`, level.base), `Output area block ${key}`)
-            : Promise.resolve(null);
-        return Promise.all([metaPromise, loadImage(new URL(`${key}.png`, level.base).href)]).then(([meta, img]) => {
-            const d = imagePixels(img);
-            const values = new Uint16Array(img.width * img.height);
-            for (let i = 0, p = 0; p < values.length; i += 4, p++) values[p] = (d[i] << 8) | d[i + 1];
-            // RGBA per pixel value: per area number for detail blocks (0 = no area, transparent),
-            // else the shared per-density or per-zone table.
-            let colours = level.kind === "zones" ? zoneColours : DENSITY_LUT;
-            if (meta) {
-                colours = new Uint8Array((meta.codes.length + 1) * 4);
-                meta.density.forEach((v, i) => densityRgba(v, colours, (i + 1) * 4));
-            }
-            const block = { key, size: img.width, values, colours, meta };
-            if (level.cache.has(key)) level.loaded.set(key, block);
-            return block;
-        });
-    }
-
-    // Pixel value of a block at an easting/northing inside it (0 = none).
-    function blockValue(level, block, bx, by, e, n) {
-        const col = Math.floor((e - bx * level.block_size) / level.cell_size);
-        const row = Math.floor(((by + 1) * level.block_size - n) / level.cell_size);
-        if (col < 0 || row < 0 || col >= block.size || row >= block.size) return 0;
-        return block.values[row * block.size + col];
-    }
-
-    // Paints one tile from the given blocks ("bx_by" -> block), interpolating the lattice.
-    function paintOaTile(tile, lattice, level, blocks) {
-        const bs = level.block_size;
-        const ctx = tile.getContext("2d");
-        const out = ctx.createImageData(TILE, TILE);
-        const d = out.data;
-        let lastBx = NaN, lastBy = NaN, block = null;
-        let any = false;
-        for (let py = 0; py < TILE; py++) {
-            const bj = Math.min(Math.floor(py / LATTICE_STEP), LATTICE_SIZE - 2);
-            const ty = (py + 0.5 - bj * LATTICE_STEP) / LATTICE_STEP;
-            for (let px = 0; px < TILE; px++) {
-                const bi = Math.min(Math.floor(px / LATTICE_STEP), LATTICE_SIZE - 2);
-                const tx = (px + 0.5 - bi * LATTICE_STEP) / LATTICE_STEP;
-                const k00 = (bj * LATTICE_SIZE + bi) * 2;
-                const k10 = k00 + 2;
-                const k01 = k00 + LATTICE_SIZE * 2;
-                const k11 = k01 + 2;
-                const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
-                const e = lattice[k00] * w00 + lattice[k10] * w10 + lattice[k01] * w01 + lattice[k11] * w11;
-                const n = lattice[k00 + 1] * w00 + lattice[k10 + 1] * w10 + lattice[k01 + 1] * w01 + lattice[k11 + 1] * w11;
-
-                const bx = Math.floor(e / bs), by = Math.floor(n / bs);
-                if (bx !== lastBx || by !== lastBy) { // nearly every pixel stays in the same block
-                    lastBx = bx;
-                    lastBy = by;
-                    block = blocks.get(`${bx}_${by}`) || null;
-                }
-                if (!block) continue;
-                const value = blockValue(level, block, bx, by, e, n);
-                if (!value) continue;
-                const c = value * 4;
-                const colours = block.colours;
-                if (c >= colours.length || !colours[c + 3]) continue;
-                const o = (py * TILE + px) * 4;
-                d[o] = colours[c];
-                d[o + 1] = colours[c + 1];
-                d[o + 2] = colours[c + 2];
-                d[o + 3] = 255;
-                any = true;
-            }
-        }
-        if (any) ctx.putImageData(out, 0, 0);
-    }
-
-    const OutputAreaLayer = L.GridLayer.extend({
-        createTile(coords, done) {
-            const tile = document.createElement("canvas");
-            tile.width = tile.height = TILE;
-            const level = this.options.level;
-            const lattice = tileLattice(coords);
-            // Which blocks does this tile touch?
-            let minE = Infinity, minN = Infinity, maxE = -Infinity, maxN = -Infinity;
-            for (let k = 0; k < lattice.length; k += 2) {
-                minE = Math.min(minE, lattice[k]); maxE = Math.max(maxE, lattice[k]);
-                minN = Math.min(minN, lattice[k + 1]); maxN = Math.max(maxN, lattice[k + 1]);
-            }
-            const bs = level.block_size;
-            const keys = [];
-            for (let bx = Math.floor(minE / bs); bx <= Math.floor(maxE / bs); bx++) {
-                for (let by = Math.floor(minN / bs); by <= Math.floor(maxN / bs); by++) {
-                    const key = `${bx}_${by}`;
-                    if (level.available.has(key)) keys.push(key);
-                }
-            }
-            Promise.all(keys.map(key => loadOaBlock(level, key)))
-                .then(list => {
-                    paintOaTile(tile, lattice, level, new Map(list.map(b => [b.key, b])));
-                    done(null, tile);
-                })
-                .catch(err => done(err, tile));
-            return tile;
-        },
     });
 
-    // One layer per level, made once the manifest has loaded.
-    const blockLayers = (manifest, attribution) => manifest.levels.map(level => new OutputAreaLayer({
-        level,
-        minZoom: level.min_zoom,
-        maxZoom: level.maxZoom,
-        opacity: 0.8,
-        attribution,
-    }));
-    const loadOaLayers = once(() => loadBlockManifest(OUTPUT_AREAS_URL, "Population data").then(manifest => {
-        oaManifest = manifest;
-        return blockLayers(manifest, OA_ATTRIBUTION);
+    // A colour scale, [[value, colour], ...], as a MapLibre colour for a value. Blended between
+    // neighbouring stops on a log scale (the values span several orders of magnitude), and held
+    // at the end colours beyond the first and last.
+    const scaleColour = (stops, value) => ["interpolate", ["linear"], ["ln", ["max", value, 1e-9]],
+        ...stops.flatMap(([v, colour]) => [Math.log(v), colour])];
+    const densityScale = (stops, height = "200px") => gradientScale(stops.map(([v, colour], i) =>
+        [i === stops.length - 1 ? `${fmt.format(v)}+` : fmt.format(v), colour]), height);
+
+    let areas = null;      // the manifest and zones.json, once loaded
+    let areasLayer = null; // the MapLibre layer, made when first shown
+
+    const loadAreas = once(() => Promise.all([
+        fetchJson(OUTPUT_AREAS_URL, "Map areas"),
+        fetchJson(new URL("zones.json", OUTPUT_AREAS_URL), "Map zones"),
+    ]).then(([manifest, zones]) => {
+        const tiles = Object.fromEntries(Object.entries(manifest.tiles).map(([layer, list]) => [layer, new Set(list)]));
+        areas = { ...manifest, tiles, zones };
     }));
 
-    // The block under the mouse and its pixel value there (0 = none, or not loaded yet).
-    function blockAt(manifest, latlng) {
-        const zoom = map.getZoom();
-        const level = manifest.levels.find(l => zoom >= l.min_zoom && zoom <= l.maxZoom);
-        if (!level) return { block: null, value: 0 };
-        const [easting, northing] = OSGB.fromLatLng(latlng.lat, latlng.lng);
-        const bx = Math.floor(easting / level.block_size), by = Math.floor(northing / level.block_size);
-        const block = level.loaded.get(`${bx}_${by}`);
-        return { block, value: block ? blockValue(level, block, bx, by, easting, northing) : 0 };
+    // Resolves with the MapLibre map drawing the areas, once its layers exist.
+    const areasMap = once(() => loadAreas().then(() => new Promise(resolve => {
+        const source = (layer, minzoom, maxzoom) => ({ type: "vector", tiles: [`areas://${layer}/{z}/{x}/{y}`], minzoom, maxzoom });
+        const fill = id => ({ id, type: "fill", source: id, "source-layer": id, layout: { visibility: "none" } });
+        areasLayer = L.maplibreGL({ pane: "areas", attributionControl: false, style: {
+            version: 8,
+            sources: {
+                zones: source("zones", 0, areas.zones_max_zoom),
+                areas: source("areas", areas.areas_min_zoom, areas.areas_max_zoom),
+            },
+            layers: [fill("zones"), { ...fill("areas"), minzoom: areas.areas_min_zoom }],
+        } }).addTo(map);
+        const gl = areasLayer.getMaplibreMap();
+        if (gl.getLayer("zones")) resolve(gl);
+        else gl.once("style.load", () => resolve(gl));
+    })));
+
+    // Colours every zone by density(its place in zones.json), on a scale. With byArea, output
+    // areas take over when zoomed in, on the same scale, by their own density.
+    function colourZones(gl, density, stops, byArea = false) {
+        areas.zones.codes.forEach((_, i) =>
+            gl.setFeatureState({ source: "zones", sourceLayer: "zones", id: i + 1 }, { value: density(i) }));
+        gl.setPaintProperty("zones", "fill-color", scaleColour(stops, ["coalesce", ["feature-state", "value"], 0]));
+        gl.setPaintProperty("areas", "fill-color", scaleColour(stops, ["get", "density"]));
+        gl.setLayerZoomRange("zones", 0, byArea ? areas.areas_min_zoom : 24);
+        gl.setLayoutProperty("zones", "visibility", "visible");
+        gl.setLayoutProperty("areas", "visibility", byArea ? "visible" : "none");
+    }
+    function hideAreas(gl) {
+        for (const id of ["zones", "areas"]) gl.setLayoutProperty(id, "visibility", "none");
     }
 
-    function onOutputAreaMouseMove(e) {
-        if (!oaManifest) return;
-        const { block, value } = blockAt(oaManifest, e.latlng);
-        if (!value) return info.hide();
-        if (!block.meta) {
-            info.show(
-                `<strong>${fmt.format(value)} people/km²</strong><br>` +
-                `<span class="text-muted">Zoom in for output area details</span>`
-            );
-            return;
-        }
-        const i = value - 1;
-        const code = block.meta.codes[i];
-        const census = oaManifest.census[code[0]];
-        info.show(
-            `<strong>${fmt.format(Math.round(block.meta.density[i]))} people/km²</strong><br>` +
-            `${fmt.format(block.meta.population[i])} people<br>` +
-            `<span class="text-muted">Output area ${escapeHtml(code)}${census ? ` &middot; ${escapeHtml(census.name)}` : ""}</span>`
-        );
+    // The zone or output area drawn at latlng: { layer, i (a zone's place in zones.json),
+    // properties }, or null.
+    function areaAt(latlng) {
+        const gl = areasLayer && areasLayer.getMaplibreMap();
+        if (!gl || !gl.getLayer("zones")) return null;
+        const [found] = gl.queryRenderedFeatures(gl.project([latlng.lng, latlng.lat]));
+        return found ? { layer: found.layer.id, i: found.id - 1, properties: found.properties } : null;
     }
 
-    const densityScale = (stops, height = "200px") => gradientScale(stops.map(([, , v, hex], i) =>
-        [i === stops.length - 1 ? `${fmt.format(v)}+` : fmt.format(v), hex]), height);
+    const zoneDensity = (count, i) => count / Math.max(areas.zones.area[i], 1e-4);
 
-    function densityLegend() {
-        const rows = densityScale(DENSITY_STOPS);
-        let subtitle = "Census output areas";
+    // ------------------------------------------------------ population density
+    // ColorBrewer YlOrRd, extended with a darker red for the densest areas: people per km².
+    const DENSITY_STOPS = [
+        [10, "#ffffcc"], [50, "#ffeda0"], [100, "#fed976"], [250, "#feb24c"], [500, "#fd8d3c"],
+        [1000, "#fc4e2a"], [2500, "#e31a1c"], [5000, "#bd0026"], [10000, "#800026"], [25000, "#4a0016"],
+    ];
+    const populationDensity = i => zoneDensity(areas.zones.population[i], i);
+
+    function populationInfo({ layer, i, properties }) {
+        const isZone = layer === "zones";
+        const code = isZone ? areas.zones.codes[i] : properties.code;
+        const density = isZone ? populationDensity(i) : properties.density;
+        const kind = !isZone ? "Output area" : code[0] === "S" ? "Data zone" : "LSOA";
+        const census = areas.census[code[0]];
+        return `<strong>${fmt.format(Math.round(density))} people/km²</strong><br>` +
+            `${fmt.format(isZone ? areas.zones.population[i] : properties.population)} people<br>` +
+            `<span class="text-muted">${kind} ${escapeHtml(code)}${census ? ` &middot; ${escapeHtml(census.name)}` : ""}</span>`;
+    }
+
+    function populationLegend() {
+        let subtitle = "";
         let note = "";
-        if (oaManifest) {
-            const years = [...new Set(Object.values(oaManifest.census).map(c => c.year))].sort();
-            subtitle += `, ${years.join("/")}`;
-            if (map.getZoom() < oaManifest.levels[0].min_zoom) {
-                note = `<div class="legend-note">Zoom in for individual output areas</div>`;
-            }
+        if (areas) {
+            const zoomedIn = glZoom(map.getZoom()) >= areas.areas_min_zoom;
+            const years = [...new Set(Object.values(areas.census).map(c => c.year))].sort();
+            subtitle = `${zoomedIn ? "Census output areas" : "LSOAs and data zones"}, ${years.join("/")}`;
+            if (!zoomedIn) note = `<div class="legend-note">Zoom in for individual output areas</div>`;
         }
         return `<div class="legend-title">People per km²</div>` +
-            `<div class="legend-subtitle">${subtitle}</div>${rows}${note}`;
+            `<div class="legend-subtitle">${subtitle}</div>${densityScale(DENSITY_STOPS)}${note}`;
     }
 
     // ------------------------------------------------------- jobs: where people work
-    // Jobs by place of work and industry (ONS BRES), built by build_jobs for LSOAs (England and
-    // Wales) and data zones (Scotland). Drawn like the output areas, but the blocks only hold
-    // zone numbers: zones.json has every zone's jobs, so another category is only a recolour.
-    const JOBS_ATTRIBUTION = "Jobs: ONS Business Register and Employment Survey (Nomis) &middot; Population and commuting: ONS and NRS censuses &middot; Boundaries: ONS, NRS &middot; Contains OS data &copy; Crown copyright and database right";
+    // Jobs by place of work and industry (ONS BRES) in each zone, from build_jobs.
 
     // ColorBrewer Purples, extended darker: a different hue from the population's, so the two
     // can't be mistaken. Single industries have about a tenth of all jobs, so their scale is
     // a tenth of it.
     const JOB_COLOURS = ["#efedf5", "#dadaeb", "#bcbddc", "#9e9ac8", "#807dba", "#6a51a3", "#54278f", "#3f007d", "#22004a"];
-    const jobStops = values => logStops(values.map((v, i) => [v, JOB_COLOURS[i]]));
+    const jobStops = values => values.map((v, i) => [v, JOB_COLOURS[i]]);
     const JOB_STOPS_ALL = jobStops([25, 100, 250, 1000, 2500, 10000, 25000, 100000, 250000]);
     const JOB_STOPS_ONE = jobStops([2.5, 10, 25, 100, 250, 1000, 2500, 10000, 25000]);
     const jobStopsFor = key => key === "all" ? JOB_STOPS_ALL : JOB_STOPS_ONE;
 
-    // Likely commuting (see below), in its own hue: ColorBrewer BuGn, extended darker.
-    const COMMUTE_STOPS = logStops([
-        [25, "#e5f5f9"], [100, "#ccece6"], [250, "#99d8c9"], [1000, "#66c2a4"], [2500, "#41ae76"],
-        [5000, "#238b45"], [10000, "#006d2c"], [25000, "#00441b"], [100000, "#001f0d"],
-    ]);
-
-    // RGBA per zone number for the chosen category, or likely commuting; the least get the
-    // palest colour, as the bright base map showing through would stand out more than they should.
-    const zoneColours = new Uint8Array(65536 * 4);
     let jobCategory = loadSetting(JOBS_STORAGE_KEY) || "all";
-    let jobsData = null; // { manifest, zones, layers } once loaded
+    let jobs = null; // build_jobs's index.json, once loaded
 
-    const zoneDensity = (count, i) => count / Math.max(jobsData.zones.area[i], 1e-4);
-    const jobDensity = (key, i) => zoneDensity(jobsData.zones.jobs[key][i], i);
-    const commuteDensity = i => zoneDensity(jobsData.zones.commuters_from[i] + jobsData.zones.commuters_to[i], i);
+    const jobDensity = i => zoneDensity(jobs.jobs[jobCategory][i], i);
 
-    // Jobs and likely commuting share their zones, blocks and layers: only the colours differ.
-    function colourZones() {
-        const commute = currentMode === "commute";
-        const stops = commute ? COMMUTE_STOPS : jobStopsFor(jobCategory);
-        zoneColours.fill(0);
-        jobsData.zones.codes.forEach((_, i) =>
-            densityRgba(commute ? commuteDensity(i) : jobDensity(jobCategory, i), zoneColours, (i + 1) * 4, stops));
-    }
-
-    const loadJobs = once(() => Promise.all([
-        loadBlockManifest(JOBS_URL, "Jobs data"),
-        fetchJson(new URL("zones.json", JOBS_URL), "Jobs by zone"),
-    ]).then(([manifest, zones]) => {
-        jobsData = { manifest, zones, layers: blockLayers(manifest, JOBS_ATTRIBUTION) };
-        jobSelect.innerHTML = manifest.categories.map(c =>
+    const loadJobs = once(() => Promise.all([fetchJson(JOBS_URL, "Jobs data"), loadAreas()]).then(([data]) => {
+        jobs = data;
+        jobSelect.innerHTML = jobs.categories.map(c =>
             `<option value="${escapeHtml(c.key)}">${escapeHtml(c.label)}</option>`).join("");
         setJobCategory(jobCategory);
-        return jobsData;
     }));
 
     const jobSelect = L.DomUtil.create("select", "form-select form-select-sm job-select");
@@ -966,42 +794,29 @@
         e.stopPropagation(); // not a choice of colouring
         setJobCategory(jobSelect.value);
         saveSetting(JOBS_STORAGE_KEY, jobCategory);
-        history.replaceState(null, "", modeHash());
-        info.hide();
-        renderLegend();
+        setMode("jobs");
     });
 
-    // Before the data has loaded this only notes the choice, which loading then applies.
+    // Before the data has loaded this only notes the choice, which loading then checks.
     function setJobCategory(key) {
         jobCategory = key;
-        if (!jobsData) return;
-        if (!Object.hasOwn(jobsData.zones.jobs, key)) jobCategory = "all";
+        if (!jobs) return;
+        if (!Object.hasOwn(jobs.jobs, key)) jobCategory = "all";
         jobSelect.value = jobCategory;
-        if (!jobsData.layers.some(layer => map.hasLayer(layer))) return; // coloured when shown
-        colourZones();
-        jobsData.layers.forEach(layer => { if (map.hasLayer(layer)) layer.redraw(); });
     }
 
-    function onJobsMouseMove(e) {
-        if (!jobsData) return;
-        const { value } = blockAt(jobsData.manifest, e.latlng);
-        if (!value) return info.hide();
-        const { manifest, zones } = jobsData;
-        const i = value - 1;
-        const density = jobDensity(jobCategory, i);
-        const rows = manifest.categories.map(({ key, label }) =>
-            `<tr${key === jobCategory ? ' class="zone-chosen"' : ""}><td>${escapeHtml(label)}</td><td>${fmt.format(zones.jobs[key][i])}</td></tr>`);
-        info.show(
-            `<strong>${fmt.format(Math.round(density))} jobs/km²</strong><br>${escapeHtml(zones.names[i])}` +
+    function jobsInfo({ i }) {
+        const rows = jobs.categories.map(({ key, label }) =>
+            `<tr${key === jobCategory ? ' class="zone-chosen"' : ""}><td>${escapeHtml(label)}</td><td>${fmt.format(jobs.jobs[key][i])}</td></tr>`);
+        return `<strong>${fmt.format(Math.round(jobDensity(i)))} jobs/km²</strong><br>${escapeHtml(jobs.names[i])}` +
             `<table class="zone-table">${rows.join("")}</table>` +
-            `<span class="text-muted">Rounded by ONS</span>`
-        );
+            `<span class="text-muted">Rounded by ONS</span>`;
     }
 
     function jobsLegend() {
-        const category = jobsData && jobsData.manifest.categories.find(c => c.key === jobCategory);
+        const category = jobs && jobs.categories.find(c => c.key === jobCategory);
         return `<div class="legend-title">Jobs per km², by workplace</div>` +
-            (category ? `<div class="legend-subtitle">${escapeHtml(category.label)}, ${jobsData.manifest.year}</div>` : "") +
+            (category ? `<div class="legend-subtitle">${escapeHtml(category.label)}, ${jobs.year}</div>` : "") +
             densityScale(jobStopsFor(jobCategory), "160px") +
             (category ? `<div class="legend-note zone-note">${escapeHtml(category.covers)}</div>` : "");
     }
@@ -1009,25 +824,25 @@
     // ------------------------------------------------ commuting: homes and jobs together
     // The likely commuters from the homes in each zone and to the jobs there, worked out by
     // build_jobs: each end counts for more the more there is to travel to, or from, in reach.
+
+    // In its own hue: ColorBrewer BuGn, extended darker.
+    const COMMUTE_STOPS = [
+        [25, "#e5f5f9"], [100, "#ccece6"], [250, "#99d8c9"], [1000, "#66c2a4"], [2500, "#41ae76"],
+        [5000, "#238b45"], [10000, "#006d2c"], [25000, "#00441b"], [100000, "#001f0d"],
+    ];
+    const commuteDensity = i => zoneDensity(jobs.commuters_from[i] + jobs.commuters_to[i], i);
     const percent = (part, whole) => whole ? `${Math.round(100 * part / whole)}%` : "&ndash;";
 
-    function onCommuteMouseMove(e) {
-        if (!jobsData) return;
-        const { value } = blockAt(jobsData.manifest, e.latlng);
-        if (!value) return info.hide();
-        const { manifest, zones } = jobsData;
-        const i = value - 1;
+    function commuteInfo({ i }) {
         const row = (label, count) => `<tr><td>${label}</td><td>${count}</td></tr>`;
-        const workers = zones.population[i] * manifest.workers_per_resident;
-        info.show(
-            `<strong>${fmt.format(Math.round(commuteDensity(i)))} likely commuters/km²</strong><br>${escapeHtml(zones.names[i])}` +
+        const residents = areas.zones.population[i];
+        return `<strong>${fmt.format(Math.round(commuteDensity(i)))} likely commuters/km²</strong><br>${escapeHtml(jobs.names[i])}` +
             `<table class="zone-table">` +
-            row("Residents", fmt.format(zones.population[i])) +
-            row("Weight of homes", percent(zones.commuters_from[i], workers)) +
-            row("Jobs", fmt.format(zones.jobs.all[i])) +
-            row("Weight of jobs", percent(zones.commuters_to[i], zones.jobs.all[i])) +
-            `</table><span class="text-muted">Weights: what&rsquo;s in reach (typical: 50%)</span>`
-        );
+            row("Residents", fmt.format(residents)) +
+            row("Weight of homes", percent(jobs.commuters_from[i], residents * jobs.workers_per_resident)) +
+            row("Jobs", fmt.format(jobs.jobs.all[i])) +
+            row("Weight of jobs", percent(jobs.commuters_to[i], jobs.jobs.all[i])) +
+            `</table><span class="text-muted">Weights: what&rsquo;s in reach (typical: 50%)</span>`;
     }
 
     function commuteLegend() {
@@ -2000,29 +1815,40 @@
     })();
 
     // ------------------------------------------------------------------- modes
-    // A colouring of the jobs data's zones.
-    function zonesMode(name, label, onMouseMove, legend) {
+    // A colouring of the areas: load() its data, then colour(gl) them; areaInfo(area) is the
+    // hover readout for one.
+    function areasMode(name, { label, load, colour, areaInfo, legend, attributions }) {
+        const credit = change => attributions.forEach(text => map.attributionControl[change](text));
+        let credited = false;
         return {
             label,
             show() {
-                loadJobs()
-                    .then(({ layers }) => {
+                Promise.all([areasMap(), load()])
+                    .then(([gl]) => {
                         if (currentMode !== name) return; // switched away while loading
-                        colourZones();
-                        layers.forEach(layer => layer.addTo(map));
-                        history.replaceState(null, "", modeHash()); // a link's category may not exist
-                        renderLegend();
+                        colour(gl);
+                        if (!credited) credit("addAttribution");
+                        credited = true;
+                        history.replaceState(null, "", modeHash()); // a link's job category may not exist
+                        renderLegend(); // now with what the data says
                     })
                     .catch(err => {
                         console.error(err);
-                        if (currentMode === name) info.show("Couldn't load the jobs data.");
+                        if (currentMode === name) info.show(`Couldn't load the ${label.toLowerCase()} data.`);
                     });
             },
             hide() {
-                loadJobs().then(({ layers }) => layers.forEach(layer => map.removeLayer(layer)), () => {});
+                if (credited) credit("removeAttribution");
+                credited = false;
+                if (areasLayer) areasMap().then(gl => { if (!MODES[currentMode].usesAreas) hideAreas(gl); });
             },
-            onMouseMove,
+            onMouseMove(e) {
+                const area = credited && areaAt(e.latlng);
+                if (area) info.show(areaInfo(area));
+                else info.hide();
+            },
             legend,
+            usesAreas: true,
         };
     }
 
@@ -2034,28 +1860,30 @@
             show() {},
             hide() {},
         },
-        density: {
+        density: areasMode("density", {
             label: "Population density",
-            show() {
-                loadOaLayers()
-                    .then(layers => {
-                        if (currentMode !== "density") return; // switched away while loading
-                        layers.forEach(layer => layer.addTo(map));
-                        renderLegend(); // now with the census years and the detail zoom
-                    })
-                    .catch(err => {
-                        console.error(err);
-                        if (currentMode === "density") info.show("Couldn't load the population data.");
-                    });
-            },
-            hide() {
-                loadOaLayers().then(layers => layers.forEach(layer => map.removeLayer(layer)), () => {});
-            },
-            onMouseMove: onOutputAreaMouseMove,
-            legend: densityLegend,
-        },
-        jobs: zonesMode("jobs", "Jobs (where people work)", onJobsMouseMove, jobsLegend),
-        commute: zonesMode("commute", "Commuting (homes and jobs)", onCommuteMouseMove, commuteLegend),
+            load: loadAreas,
+            colour: gl => colourZones(gl, populationDensity, DENSITY_STOPS, true),
+            areaInfo: populationInfo,
+            legend: populationLegend,
+            attributions: [AREAS_ATTRIBUTION],
+        }),
+        jobs: areasMode("jobs", {
+            label: "Jobs (where people work)",
+            load: loadJobs,
+            colour: gl => colourZones(gl, jobDensity, jobStopsFor(jobCategory)),
+            areaInfo: jobsInfo,
+            legend: jobsLegend,
+            attributions: [JOBS_ATTRIBUTION, AREAS_ATTRIBUTION],
+        }),
+        commute: areasMode("commute", {
+            label: "Commuting (homes and jobs)",
+            load: loadJobs,
+            colour: gl => colourZones(gl, commuteDensity, COMMUTE_STOPS),
+            areaInfo: commuteInfo,
+            legend: commuteLegend,
+            attributions: [JOBS_ATTRIBUTION, AREAS_ATTRIBUTION],
+        }),
         elevation: {
             label: "Height above sea level",
             show() {

@@ -7,31 +7,37 @@ made no difference. (2011, as the 2021 census was taken in a lockdown.)
 (Files starting with "_" in a commands folder are not management commands.)
 """
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 # Distance bands (km). Trips shorter than the first are ignored, as they're walkable: homes and
-# jobs that close don't count towards each other. Beyond the last, few people travel there and back in a day; what the
-# census has there is mostly people who gave their employer's head office.
+# jobs that close don't count towards each other. Beyond the last, few people travel there and
+# back in a day; what the census has there is mostly people who gave their employer's head office.
 BAND_EDGES = np.array([1.5, 2, 3, 4, 5, 6, 8, 10, 12.5, 15, 20, 25, 30, 40, 50, 60, 80, 100.0])
 STEP_KM = 0.1  # the likelihood is looked up to the nearest step
-CHUNK = 1000
+CHUNK = 250  # areas measured from at a time
+STRIP = 20_000  # metres across
 
 
-def distances(points, area_km2, start, stop):
-    """km (straight line) from points[start:stop] to every point; points are in metres.
+def distances(points, area_km2, start, stop, near=None):
+    """km (straight line) from points[start:stop] to every point, or to those numbered in near,
+    in order, which must include them; points are in metres.
 
     Within an area it's the mean distance from the middle of a circle of its size.
     """
-    delta = points[start:stop, None, :] - points[None, :, :]
-    km = np.hypot(delta[..., 0], delta[..., 1]) / 1000
-    rows = np.arange(stop - start)
-    km[rows, rows + start] = 2 / 3 * np.sqrt(area_km2[start:stop] / np.pi)
+    others = points if near is None else points[near]
+    km = np.hypot(points[start:stop, None, 0] - others[:, 0], points[start:stop, None, 1] - others[:, 1]) / 1000
+    own = np.arange(start, stop)
+    km[own - start, own if near is None else np.searchsorted(near, own)] = 2 / 3 * np.sqrt(area_km2[start:stop] / np.pi)
     return km
 
 
 def likelihood_by_distance(points, area_km2, homes, workplaces, trips):
     """The likelihood of commuting for each STEP_KM of distance: 1 at its highest, 0 before the
-    first band and past the last. homes and workplaces index points, with trips between each pair of them."""
+    first band and past the last. homes and workplaces index points, with trips between each pair
+    of them."""
     count = len(points)
     leaving = np.bincount(homes, trips, count)
     arriving = np.bincount(workplaces, trips, count)
@@ -71,15 +77,31 @@ def likely_commuters(points, area_km2, residents, jobs, curve):
     great deal is in reach, and 0 where nothing is.
     """
     workers = residents * (jobs.sum() / residents.sum())
-    jobs_in_reach = np.empty(len(points))
-    workers_in_reach = np.empty(len(points))
-    for start in range(0, len(points), CHUNK):
-        stop = min(start + CHUNK, len(points))
-        step = np.rint(distances(points, area_km2, start, stop) / STEP_KM)
-        weight = curve[np.minimum(step, len(curve) - 1).astype(np.int32)]
-        jobs_in_reach[start:stop] = weight @ jobs
-        workers_in_reach[start:stop] = weight @ workers
+    jobs_in_reach, workers_in_reach = in_reach(points, area_km2, np.stack([jobs, workers], axis=1), curve).T
     return (workers * share_of_reach(jobs_in_reach, workers), jobs * share_of_reach(workers_in_reach, jobs))
+
+
+def in_reach(points, area_km2, counts, curve):
+    """The total of counts (a row for each point) around each point, each weighted by the
+    likelihood of going that far."""
+    # Up one strip of the country after another, so that each chunk is of neighbours, and only
+    # points in the box that could be in reach of any of them need measuring.
+    order = np.lexsort((points[:, 1], points[:, 0] // STRIP))
+    points, area_km2, counts = points[order], area_km2[order], counts[order]
+    furthest = len(curve) * STEP_KM * 1000
+    totals = np.empty(counts.shape)
+
+    def add_up(start):
+        stop = min(start + CHUNK, len(points))
+        low, high = points[start:stop].min(axis=0) - furthest, points[start:stop].max(axis=0) + furthest
+        near = np.flatnonzero(((points >= low) & (points <= high)).all(axis=1))
+        step = np.rint(distances(points, area_km2, start, stop, near) / STEP_KM)
+        weight = np.take(curve, step.astype(np.intp), mode="clip")  # past the end is the last: 0
+        totals[order[start:stop]] = weight @ counts[near]
+
+    with ThreadPoolExecutor(os.cpu_count()) as pool:  # NumPy lets threads work side by side
+        list(pool.map(add_up, range(0, len(points), CHUNK)))
+    return totals
 
 
 def share_of_reach(reach, people):
