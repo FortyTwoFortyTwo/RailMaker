@@ -1,6 +1,6 @@
 // Hover text for the railways: lines, stations and platforms.
 
-import { escapeHtml, fmt } from "./util.js";
+import { escapeHtml, fmt } from "../common/util.js";
 
 // The functions describing a line, station or platform from its properties, as HTML, given
 // index.json's categories.
@@ -8,6 +8,11 @@ export function railwayDescriber(categories) {
     // category property -> value -> its entry
     const labels = Object.fromEntries(Object.entries(categories)
         .map(([prop, c]) => [prop, new Map((c.values || []).map(v => [v.value, v]))]));
+
+    // Lines and stations added in the user's project have ids of their own ("new-...").
+    const isNew = id => String(id).startsWith("new-");
+    const wayName = id => isNew(id) ? null : `OSM way ${escapeHtml(id)}`;
+    const describeEdited = p => p.edited ? `<div><em>${isNew(p.id) ? "Added" : "Changed"} in your project</em></div>` : "";
 
     // "25000;750" -> "25 kV / 750 V"
     function formatVolts(volts) {
@@ -39,11 +44,11 @@ export function railwayDescriber(categories) {
             p.struct ? label("struct", p.struct) : null,
         ].filter(Boolean);
         const dates = [p.opened ? `Opened ${p.opened}` : null, p.closed ? `Closed ${escapeHtml(p.closed)}` : null].filter(Boolean);
-        const about = [...hoverRow(p, "about"), p.elr ? `ELR ${escapeHtml(p.elr)}` : null, p.id ? `OSM way ${escapeHtml(p.id)}` : null];
+        const about = [...hoverRow(p, "about"), p.elr ? `ELR ${escapeHtml(p.elr)}` : null, p.id ? wayName(p.id) : null];
         return `<strong>${p.name ? escapeHtml(p.name) : "Unnamed line"}</strong><br>${label("status", p.status)}<br>` +
             (known.length ? `${known.join(" &middot; ")}<br>` : "") +
             (dates.length ? `${dates.join(" &middot; ")}<br>` : "") +
-            `<span class="text-muted">${about.filter(Boolean).join(" &middot; ")}</span>`;
+            `<span class="text-muted">${about.filter(Boolean).join(" &middot; ")}</span>` + describeEdited(p);
     }
 
     function describe(p) {
@@ -69,17 +74,17 @@ export function railwayDescriber(categories) {
             p.opened ? `Opened ${p.opened}` : null,
             p.elr ? `ELR ${escapeHtml(p.elr)}` : null,
             p.lor ? `Route code ${escapeHtml(p.lor)}` : null,
-            p.id ? `OSM way ${escapeHtml(p.id)}` : null,
+            p.id ? wayName(p.id) : null,
         ];
         return `<strong>${p.name ? escapeHtml(p.name) : "Unnamed line"}</strong><br>` +
             `${tracks} &middot; ${speed}<br>` +
             `${elec}<br>` +
             (infra ? `${infra}<br>` : "") +
-            `<span class="text-muted">${[...hoverRow(p, "about"), ...ids].filter(Boolean).join(" &middot; ")}</span>`;
+            `<span class="text-muted">${[...hoverRow(p, "about"), ...ids].filter(Boolean).join(" &middot; ")}</span>` + describeEdited(p);
     }
 
     // "OSM node 123" or "OSM way 123", for a station's id ("n123", "w123").
-    const osmName = id => `OSM ${id[0] === "n" ? "node" : "way"} ${escapeHtml(id.slice(1))}`;
+    const osmName = id => isNew(id) ? null : `OSM ${id[0] === "n" ? "node" : "way"} ${escapeHtml(id.slice(1))}`;
     const STATION_KINDS = {
         rail: "Station", narrow_gauge: "Narrow gauge station",
         subway: "Underground / metro station", light_rail: "Light rail station",
@@ -101,7 +106,7 @@ export function railwayDescriber(categories) {
         return `<strong>${p.name ? escapeHtml(p.name) : PLACE_NAMES[p.place] ? "Unnamed" : "Unnamed station"}</strong>${p.crs ? ` (${escapeHtml(p.crs)})` : ""}<br>` +
             `${kind}${plats}<br>` +
             (by.length ? `${by.join(" &middot; ")}<br>` : "") +
-            `<span class="text-muted">${about.join(" &middot; ")}</span>`;
+            `<span class="text-muted">${about.join(" &middot; ")}</span>` + describeEdited(p);
     }
 
     // The usual lengths of Britain's main-line coaches, in metres: 20 m (most commuter

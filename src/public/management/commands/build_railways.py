@@ -52,6 +52,9 @@ Output, in public/static/public/data/railways/:
                   st: 1 and a struct). To keep it small, sections with the same properties
                   in the same OVERVIEW_CELL_DEG square are merged into one MultiLineString,
                   keeping only the OVERVIEW_PROPS the map shows.
+  overview_ids.json  Which line each part of the overview is, so the map can take the ones a user
+                  has changed out of it: for each of its features in order, the id of each of its
+                  lines in order, as in the blocks (an OSM way id, or minus a section's number).
   blocks/{bx}_{by}.geojson
                   The route sections and every track (sidings and yards too), at full detail,
                   and the platforms (pf: 1; outlines, or lines where mapped as one), split
@@ -208,7 +211,7 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
         shutil.rmtree(tmp_dir)
     (tmp_dir / "blocks").mkdir(parents=True)
 
-    overview = defaultdict(list)  # (cell, OVERVIEW_PROPS) -> lines
+    overview = defaultdict(list)  # (cell, OVERVIEW_PROPS) -> [(id, line), ...]
     blocks = defaultdict(list)
     lines = [(props, coords, props["id"]) for props, coords in railways]
     lines += [(props, coords, -n) for n, (props, coords) in enumerate(sections, 1)]
@@ -237,15 +240,18 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
             shared = (("st", 1), ("struct", props["struct"]))
         if len(coarse) >= 2:
             cell = (math.floor(coarse[0][0] / OVERVIEW_CELL_DEG), math.floor(coarse[0][1] / OVERVIEW_CELL_DEG))
-            overview[cell, shared].append(coarse)
+            overview[cell, shared].append((fid, coarse))
 
     for props, coords in platforms:
         f = platform_feature(props, coords)
         for key in blocks_touched(coords):
             blocks[key].append(f)
 
-    overview_features = [feature(dict(shared), parts, "MultiLineString") for (_, shared), parts in overview.items()]
+    overview_features = [feature(dict(shared), [line for _, line in parts], "MultiLineString")
+                         for (_, shared), parts in overview.items()]
     write_geojson(tmp_dir / "overview.geojson", overview_features, {"source": source})
+    (tmp_dir / "overview_ids.json").write_text(
+        json.dumps([[fid for fid, _ in parts] for parts in overview.values()], separators=(",", ":")), encoding="utf-8")
     for key, features in blocks.items():
         write_geojson(tmp_dir / "blocks" / f"{key}.geojson", features)
     # Each station once for each different set of its lines' filtered properties (the same
@@ -269,6 +275,7 @@ def write_railways(railways, sections, stations, platforms, output_dir, source):
         "places_min_zoom": PLACES_MIN_ZOOM,
         "place_names_min_zoom": PLACE_NAMES_MIN_ZOOM,
         "platforms_min_zoom": PLATFORMS_MIN_ZOOM,
+        "overview_ids": "overview_ids.json",
         "blocks": sorted(blocks),
         "categories": map_categories(),
     }, separators=(",", ":")), encoding="utf-8")

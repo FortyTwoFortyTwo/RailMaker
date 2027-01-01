@@ -66,7 +66,7 @@ class PageTests(TestCase):
 
     def test_every_imported_script_exists(self):
         scripts = Path(finders.find("public/js/map.js")).parent
-        for script in scripts.glob("*.js"):
-            for name in re.findall(r'from "\./([^"]+)"', script.read_text(encoding="utf-8")):
+        for script in scripts.rglob("*.js"):
+            for name in re.findall(r'from "(\.[^"]+)"', script.read_text(encoding="utf-8")):
                 with self.subTest(script=script.name, imports=name):
-                    self.assertTrue((scripts / name).exists())
+                    self.assertTrue((script.parent / name).exists())

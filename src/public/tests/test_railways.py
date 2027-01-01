@@ -19,7 +19,7 @@ from public.map_data.railway_tags import (
 )
 from public.map_data.stations import match_stations
 from public.map_data.track_groups import group_tracks
-from public.management.commands.build_railways import blocks_touched, simplify
+from public.management.commands.build_railways import blocks_touched, simplify, write_railways
 
 
 class RailwayTagTests(SimpleTestCase):
@@ -233,6 +233,35 @@ class RailwayTagTests(SimpleTestCase):
     def test_blocks_touched(self):
         self.assertEqual(blocks_touched([[-0.1, 51.5], [-0.05, 51.6]]), ["-1_206"])
         self.assertEqual(sorted(blocks_touched([[-0.1, 51.5], [0.1, 51.6]])), ["-1_206", "0_206"])
+
+
+class OverviewIdsTests(SimpleTestCase):
+    """The lookup that lets the map take a changed line out of the overview."""
+
+    def test_each_part_of_the_overview_has_its_lines_id(self):
+        def line(lat, lat_to=None):
+            return [[-1.5, lat], [-1.4, lat_to or lat]]
+
+        track = {"id": 10, "tracks": 1, "status": "open", "kind": "rail"}
+        railways = [
+            (track, line(52.1)),
+            ({**track, "id": 11, "struct": "viaduct"}, line(52.2)),
+            ({**track, "id": 12, "status": "abandoned"}, line(52.3)),
+            ({**track, "id": 13, "status": "abandoned"}, line(52.4)),
+            ({**track, "id": 14, "service": "siding"}, line(52.5)),
+        ]
+        section = {"sec": 1, "tracks": 1, "status": "open", "kind": "rail"}
+        sections = [({**section, "ways": [10]}, line(52.1)), ({**section, "ways": [11]}, line(52.2))]
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "railways"
+            write_railways(railways, sections, [], [], out, "test")
+            index = json.loads((out / "index.json").read_text(encoding="utf-8"))
+            overview = json.loads((out / "overview.geojson").read_text(encoding="utf-8"))["features"]
+            ids = json.loads((out / index["overview_ids"]).read_text(encoding="utf-8"))
+        lats = {fid: coords[0][1] for f, fids in zip(overview, ids, strict=True)
+                for fid, coords in zip(fids, f["geometry"]["coordinates"], strict=True)}
+        # The sections, the closed lines and the viaduct; not the siding, nor the plain track.
+        self.assertEqual(lats, {-1: 52.1, -2: 52.2, 11: 52.2, 12: 52.3, 13: 52.4})
 
 
 class LifecycleTests(SimpleTestCase):

@@ -2,15 +2,15 @@
 // there are few and strong where there are many, in green close to a station, through
 // yellow, to red far from any (see distance.js).
 
-import { map, mapEl } from "./basemap.js";
+import { map, mapEl } from "../common/basemap.js";
 import {
     DEFAULT_GRADIENT, GRADIENTS, LAND_KM, cssColour, distanceColours, isNoStation, legendColours, stationKm,
     updateStations,
 } from "./distance.js";
-import { gradientScale, info } from "./panels.js";
+import { gradientScale, info } from "../common/panels.js";
 import { placeAt, placeAtGrid } from "./places.js";
-import { RAILWAYS_ATTRIBUTION } from "./railways.js";
-import { escapeHtml, fetchJson, fmt, fmtTenths, glZoom, loadSetting, once, saveSetting } from "./util.js";
+import { RAILWAYS_ATTRIBUTION } from "../railways/railways.js";
+import { escapeHtml, fetchJson, fmt, fmtTenths, glZoom, loadSetting, once, saveSetting } from "../common/util.js";
 import { inWater, setWater } from "./water.js";
 
 const OUTPUT_AREAS_URL = new URL(mapEl.dataset.outputAreasUrl, location.href);

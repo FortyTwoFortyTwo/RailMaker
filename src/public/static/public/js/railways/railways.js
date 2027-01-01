@@ -6,15 +6,17 @@
 // operator and so on) that index.json lists with their labels and colours. Like the base
 // map, the pane ignores the mouse; hover asks MapLibre what's under the pointer instead.
 
-import { ESRI_VECTOR_URL, hideTownNames, map, mapEl } from "./basemap.js";
-import { gradientScale, panel, radioPicker } from "./panels.js";
+import { ESRI_VECTOR_URL, hideTownNames, map, mapEl } from "../common/basemap.js";
+import { gradientScale, panel, radioPicker } from "../common/panels.js";
+import { changedLines, changedOverview, changedStations, nearestOn, tracksAlong } from "../editing/project-lines.js";
 import { railwayDescriber } from "./railway-hover.js";
 import {
-    passesFilter, railwayColourings, railwayLayers, railwayRange, railwayRowFilter, rangeFraction, rangeValue,
+    highlightLayers, passesFilter, railwayColourings, railwayLayers, railwayRange, railwayRowFilter, rangeFraction,
+    rangeValue,
 } from "./railway-style.js";
 import {
     LruCache, cachedLoad, escapeHtml, fetchJson, fmt, loadSetting, once, saveSetting,
-} from "./util.js";
+} from "../common/util.js";
 
 map.createPane("railways");
 map.getPane("railways").style.zIndex = 260;
@@ -56,28 +58,41 @@ const glMap = () => layer && layer.getMaplibreMap();
 const loadBlock = key => cachedLoad(blockCache, key,
     () => fetchJson(dataUrl(`blocks/${key}.geojson`), `Railway block ${key}`));
 
-// Loads the blocks on screen (when zoomed in far enough) into the detail source.
+// The blocks that exist touching a box, west, south, east, north.
+function blocksIn(west, south, east, north) {
+    const size = index.block_deg;
+    const keys = [];
+    for (let bx = Math.floor(west / size); bx <= Math.floor(east / size); bx++) {
+        for (let by = Math.floor(south / size); by <= Math.floor(north / size); by++) {
+            if (index.available.has(`${bx}_${by}`)) keys.push(`${bx}_${by}`);
+        }
+    }
+    return keys;
+}
+
+// The features of some blocks by id. A line crossing block edges is in each block.
+const loadFeatures = keys => Promise.all(keys.map(loadBlock)).then(blocks =>
+    new Map(blocks.flatMap(block => block.features.map(f => [f.id, f]))));
+
+// Loads the blocks on screen (when zoomed in far enough) into the detail source, with the
+// project's lines in place of their own.
 function updateDetail() {
     const gl = glMap();
     if (!gl || !index || colouring === "off" || !gl.getSource("detail")) return;
     const thisGeneration = ++generation;
     if (map.getZoom() < index.detail_min_zoom) return;
-    const size = index.block_deg;
     const b = map.getBounds();
-    const keys = [];
-    for (let bx = Math.floor(b.getWest() / size); bx <= Math.floor(b.getEast() / size); bx++) {
-        for (let by = Math.floor(b.getSouth() / size); by <= Math.floor(b.getNorth() / size); by++) {
-            if (index.available.has(`${bx}_${by}`)) keys.push(`${bx}_${by}`);
-        }
-    }
-    const joined = keys.join(",");
+    const keys = blocksIn(b.getWest(), b.getSouth(), b.getEast(), b.getNorth());
+    const joined = `${projectVersion}:${keys.join(",")}`;
     if (joined === shownKeys) return; // the same blocks as already shown
-    Promise.all(keys.map(loadBlock)).then(blocks => {
+    loadFeatures(keys).then(byId => {
         if (thisGeneration !== generation) return; // the view has moved on
-        // A line crossing block edges is in each block; every feature has its own id.
-        const byId = new Map();
-        blocks.forEach(block => block.features.forEach(f => byId.set(f.id, f)));
-        gl.getSource("detail").setData({ type: "FeatureCollection", features: [...byId.values()] });
+        for (const [id, line] of projectLines.detail) {
+            if (line) byId.set(id, line);
+            else byId.delete(id);
+        }
+        gl.getSource("detail").setData(collection([...byId.values()]));
+        shownLines = byId;
         shownKeys = joined;
     }).catch(err => console.error(err));
 }
@@ -90,18 +105,206 @@ function create() {
         glyphs: `${ESRI_VECTOR_URL}/resources/fonts/{fontstack}/{range}.pbf`, // station names
         sources: {
             overview: { type: "geojson", data: dataUrl("overview.geojson") },
-            detail: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+            detail: { type: "geojson", data: collection([]) },
+            highlight: { type: "geojson", data: collection(highlighted) },
             stations: { type: "geojson", data: dataUrl("stations.geojson") },
         },
-        layers,
+        layers: [...HIGHLIGHT_LAYERS, ...layers],
     } }).addTo(map);
     const gl = glMap();
     styleReady = new Promise(resolve => {
         if (gl.getLayer(lineIds[0])) resolve();
         else gl.once("style.load", resolve);
     });
-    styleReady.then(updateDetail);
+    styleReady.then(() => {
+        updateDetail();
+        updateOverview();
+        updateStations();
+    });
     gl.on("idle", () => reportTowns()); // the stations loaded, or filtered differently
+}
+
+// ------------------------------------------------------- the user's project
+const collection = features => ({ type: "FeatureCollection", features });
+const HIGHLIGHT_LAYERS = highlightLayers();
+let highlighted = [];
+let projectVersion = 0; // counts the changes shown, so the detail source is filled again
+const NO_CHANGES = { detail: new Map(), overview: null };
+let projectLines = NO_CHANGES; // from changedLines
+let overviewChanged = false; // whether the overview source has changes in it
+let shownLines = new Map(); // what the detail source has, by id
+let stationChanges = new Map(); // the project's changes to stations
+let changedPlaces = null; // from changedStations, if there are any
+let stationsReplaced = false; // whether the stations source has changes in it
+// Each line changed so far: where it is on the map (see changedLines).
+const lineContexts = new Map();
+const BLOCK_MARGIN_DEG = 0.002; // a route section is this near its tracks
+
+const loadOverview = once(() => Promise.all([
+    fetchJson(dataUrl("overview.geojson"), "Railway overview"),
+    fetchJson(dataUrl(index.overview_ids), "Railway overview's lines"),
+]));
+
+function blocksAround(coordinates) {
+    const lngs = coordinates.map(c => c[0]);
+    const lats = coordinates.map(c => c[1]);
+    const low = list => list.reduce((a, b) => Math.min(a, b)) - BLOCK_MARGIN_DEG;
+    const high = list => list.reduce((a, b) => Math.max(a, b)) + BLOCK_MARGIN_DEG;
+    return blocksIn(low(lngs), low(lats), high(lngs), high(lats));
+}
+
+// A route section's tracks, as the map has them.
+async function membersOf(section) {
+    const around = await loadFeatures(blocksAround(section.geometry.coordinates));
+    return section.properties.ways.map(way => around.get(way)).filter(Boolean);
+}
+
+async function findContext({ id, original }) {
+    const near = await loadFeatures(blocksAround(original.coordinates));
+    const sections = [...near.values()].filter(f => f.properties.ways && f.properties.ways.includes(id));
+    return {
+        feature: near.get(id) || null,
+        sections: await Promise.all(sections.map(async section => ({ section, members: await membersOf(section) }))),
+    };
+}
+
+// Draws a project's changes (Map of id -> change, see project.js) over the map's own lines.
+// Resolves with the ids of the changed lines and stations this map data doesn't have.
+let latestChanges = null;
+export async function showChanges(changes) {
+    latestChanges = changes;
+    const ofType = type => new Map([...changes].filter(([, c]) => c.type === type));
+    const lineChanges = ofType("line");
+    // One at a time: together they could be all over the country.
+    for (const change of lineChanges.values()) {
+        if (change.action === "add") continue;
+        if (!lineContexts.has(change.id)) lineContexts.set(change.id, await findContext(change));
+        if (latestChanges !== changes) return null; // changed again meanwhile
+    }
+    const contexts = new Map([...lineChanges.values()].filter(c => c.action !== "add").map(({ id }) => [id, lineContexts.get(id)]));
+    // The same changes as before are kept as they are, whatever else has changed.
+    const stations = ofType("station");
+    const same = stations.size === stationChanges.size && [...stations].every(([id, c]) => stationChanges.get(id) === c);
+    if (!same) {
+        const places = stations.size ? changedStations((await loadStations()).features, stations) : null;
+        if (latestChanges !== changes) return null;
+        stationChanges = stations;
+        changedPlaces = places;
+    }
+    projectLines = lineChanges.size ? changedLines(lineChanges, index.categories, contexts) : NO_CHANGES;
+    projectVersion++;
+    lineInfo.hide();
+    if (layer) {
+        await styleReady;
+        updateDetail();
+        if (!same) updateStations();
+        await updateOverview();
+    }
+    if (!same) stationsChanged();
+    return [...[...contexts].filter(([, { feature }]) => !feature).map(([id]) => id), ...(changedPlaces ? changedPlaces.missing : [])];
+}
+
+function updateStations() {
+    if (!changedPlaces && !stationsReplaced) return;
+    stationsReplaced = Boolean(changedPlaces);
+    glMap().getSource("stations").setData(changedPlaces ? collection(changedPlaces.features) : dataUrl("stations.geojson"));
+}
+
+async function updateOverview() {
+    const version = projectVersion;
+    const source = glMap().getSource("overview");
+    const { overview } = projectLines;
+    // Map data built before overview_ids.json was added: changes show once zoomed in.
+    if (!index.overview_ids || (!overview && !overviewChanged)) return;
+    const data = overview ? changedOverview(...await loadOverview(), overview) : dataUrl("overview.geojson");
+    if (version !== projectVersion) return;
+    overviewChanged = Boolean(overview);
+    source.setData(data);
+}
+
+// Lines and stations to mark on the map, as features with mark: "changed", "removed" or "selected".
+export function highlight(features) {
+    highlighted = features;
+    if (layer) styleReady.then(() => glMap().getSource("highlight").setData(collection(highlighted)));
+}
+
+// The ids of the tracks under the mouse: one, or all along a route section when zoomed out to
+// those. Null if there's no line, or it's too far out to tell.
+export async function tracksAt(e) {
+    const line = map.getZoom() >= index.detail_min_zoom ? findLine(e) : null;
+    if (!line) return null;
+    if (!line.sec) return [line.id];
+    const b = map.getBounds();
+    const shown = await loadFeatures(blocksIn(b.getWest(), b.getSouth(), b.getEast(), b.getNorth()));
+    const section = [...projectLines.detail.values(), ...shown.values()]
+        .find(f => f && f.properties.ways && JSON.stringify(f.properties.ways) === line.ways);
+    const along = section ? tracksAlong(section, await membersOf(section)) : [];
+    return along.length ? along : JSON.parse(line.ways);
+}
+// The tracks of the route sections some tracks run along, them included.
+export async function routeOf(lines) {
+    const ids = new Set(lines.map(({ id }) => id));
+    for (const { id, coordinates } of lines) {
+        for (const f of (await loadFeatures(blocksAround(coordinates))).values()) {
+            if (!f.properties.ways || !f.properties.ways.includes(id)) continue;
+            const along = tracksAlong(f, await membersOf(f));
+            if (along.includes(id)) along.forEach(way => ids.add(way));
+        }
+    }
+    return [...ids];
+}
+// The map's own features for some tracks on screen, or of a route section that is, by id.
+export async function originalLines(ids) {
+    const b = map.getBounds();
+    const features = await loadFeatures(blocksIn(b.getWest(), b.getSouth(), b.getEast(), b.getNorth()));
+    const beyond = new Set(ids.filter(id => !features.has(id)));
+    if (beyond.size) {
+        for (const f of [...features.values()]) {
+            if (!f.properties.ways || !f.properties.ways.some(way => beyond.has(way))) continue;
+            (await loadFeatures(blocksAround(f.geometry.coordinates))).forEach((line, id) => features.set(id, line));
+        }
+    }
+    return new Map(ids.filter(id => features.has(id)).map(id => [id, features.get(id)]));
+}
+// The id of the station or other place under the mouse, or null.
+export function stationAt(e) {
+    const station = findStation(e);
+    return station && !station.pf ? station.id : null;
+}
+// The map's own feature for a station.
+export const originalStation = id => loadStations().then(({ features }) => features.find(f => f.properties.id === id));
+
+// The nearest place on a line shown to a place on the map, if it's within a few pixels:
+// { point: [lng, lat], line: its properties }, or null. Ends of lines come first. Leaves out the
+// line with the id except.
+const SNAP_PX = 12;
+export function snap(latlng, except) {
+    const gl = glMap();
+    if (!gl || colouring === "off" || map.getZoom() < index.detail_min_zoom || !gl.getLayer(lineIds[0])) return null;
+    const p = gl.project([latlng.lng, latlng.lat]);
+    const near = gl.queryRenderedFeatures([[p.x - SNAP_PX, p.y - SNAP_PX], [p.x + SNAP_PX, p.y + SNAP_PX]], { layers: lineIds });
+    // A route section stands for its tracks.
+    const ids = new Set(near.flatMap(({ properties: l }) => l.sec ? JSON.parse(l.ways) : [l.id]));
+    const at = map.latLngToContainerPoint(latlng);
+    const reach = map.distance(latlng, map.containerPointToLatLng(at.add([SNAP_PX, 0])));
+    let best = null;
+    for (const id of ids) {
+        const line = id === except ? null : shownLines.get(id);
+        if (!line) continue;
+        const found = nearestOn([latlng.lng, latlng.lat], line.geometry.coordinates, reach);
+        if (found.distance > reach) continue;
+        if (!best || (found.isEnd && !best.isEnd) || (found.isEnd === best.isEnd && found.distance < best.distance)) {
+            best = { ...found, line: line.properties };
+        }
+    }
+    return best;
+}
+export const whenLoaded = () => loadIndex().then(() => index);
+// Turns the railways on, if they're off.
+export function turnOn() {
+    if (colouring !== "off") return;
+    set(Object.keys(colourings)[0]);
+    changed();
 }
 
 // The town names a station's name already shows: its name, and the words it starts
@@ -170,6 +373,7 @@ function apply() {
             const shown = on && (!l.metadata.only || l.metadata.only === colouring);
             gl.setLayoutProperty(l.id, "visibility", shown ? "visible" : "none");
         }
+        for (const l of HIGHLIGHT_LAYERS) gl.setLayoutProperty(l.id, "visibility", on ? "visible" : "none");
         if (!on) return;
         for (const id of lineIds) {
             gl.setPaintProperty(id, "line-color", colourings[colouring].colour);
@@ -287,7 +491,7 @@ export function shownStations() {
         const filterOf = id => layerFilter(all.find(l => l.id === id));
         const stations = filterOf("stations-dot");
         const places = filterOf("places-dot"); // signal boxes, depots and turntables too
-        return features.filter(({ properties }) =>
+        return (changedPlaces ? changedPlaces.features : features).filter(({ properties }) =>
             passesFilter(properties.place === "tram_stop" ? places : stations, properties));
     });
 }

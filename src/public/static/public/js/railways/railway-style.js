@@ -1,6 +1,6 @@
 // How the railways are drawn: colourings, their filters, and the MapLibre layers.
 
-import { fmt, glZoom } from "./util.js";
+import { fmt, glZoom } from "../common/util.js";
 
 // A colouring from one of index.json's categories, by its shape: stops ([[number, colour]],
 // blended between; past the top is drawn as it), steps ([{ from, label, colour }], each
@@ -287,6 +287,29 @@ function stationLayers(manifest) {
         }),
     ];
     return [under, over];
+}
+
+// Under the lines: the marks round those the user's project has changed and those picked to
+// edit (see highlight in railways.js). Removed lines aren't drawn, so theirs stand alone.
+export function highlightLayers() {
+    const layer = (mark, colour, extra, dash) => ({
+        id: `highlight-${mark}`, type: "line", source: "highlight", filter: ["==", ["get", "mark"], mark],
+        layout: { "line-cap": dash ? "butt" : "round", "line-join": "round" },
+        paint: {
+            "line-color": colour, "line-width": ["interpolate", ["linear"], ["zoom"], glZoom(5), 3 + extra, glZoom(16), 8 + extra],
+            ...(dash ? { "line-dasharray": dash } : {}),
+        },
+    });
+    // And rings round stations.
+    const ring = (mark, colour, radius) => ({
+        id: `highlight-${mark}-station`, type: "circle", source: "highlight",
+        filter: ["all", ["==", ["get", "mark"], mark], ["==", ["geometry-type"], "Point"]],
+        paint: { "circle-color": colour, "circle-radius": ["interpolate", ["linear"], ["zoom"], glZoom(8), radius - 4, glZoom(16), radius] },
+    });
+    return [
+        layer("changed", "#ffe14d", 0), layer("removed", "#e34a4a", -3, [1, 1]), layer("selected", "#00b7ff", 4),
+        ring("selected", "#00b7ff", 16), ring("changed", "#ffe14d", 13), ring("removed", "#e34a4a", 8),
+    ];
 }
 
 // Outlines first, under every line, so an outline never covers the line next to it.

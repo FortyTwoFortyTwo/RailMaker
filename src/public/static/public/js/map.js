@@ -1,13 +1,14 @@
 // The page's map: the colourings to choose from, and switching between them.
 
-import { GRADIENT_STORAGE_KEY, areasColouring, gradientName, setGradient, updateDistances } from "./areas.js";
-import { map, showRoads } from "./basemap.js";
-import { COLOUR_MAPS } from "./colour-maps.js";
-import { elevationColouring } from "./elevation.js";
-import { keepLink, readLink } from "./link.js";
-import { info, legend, radioPicker } from "./panels.js";
-import * as railways from "./railways.js";
-import { loadSetting, saveSetting } from "./util.js";
+import { GRADIENT_STORAGE_KEY, areasColouring, gradientName, setGradient, updateDistances } from "./colouring/areas.js";
+import { map, showRoads } from "./common/basemap.js";
+import { COLOUR_MAPS } from "./colouring/colour-maps.js";
+import { addEditPanel } from "./editing/edit-panel.js";
+import { elevationColouring } from "./colouring/elevation.js";
+import { keepLink, readLink } from "./common/link.js";
+import { info, legend, radioPicker } from "./common/panels.js";
+import * as railways from "./railways/railways.js";
+import { loadSetting, saveSetting } from "./common/util.js";
 
 const STORAGE_KEY = "railmaker.mapColouring";
 
@@ -59,6 +60,7 @@ legend.div.addEventListener("change", e => {
     legend.div.querySelector(".gradient-select").focus(); // the legend was redrawn
 });
 railways.addControl();
+addEditPanel();
 // The areas are coloured by the stations shown. Not on every frame while a range is dragged.
 let recolouring = null;
 railways.onStationsChanged(() => {

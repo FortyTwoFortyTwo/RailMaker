@@ -4,7 +4,7 @@
 
 import { COLOUR_MAPS, rgb } from "./colour-maps.js";
 import { kmAcross, placeAt } from "./places.js";
-import { shownStations } from "./railways.js";
+import { shownStations } from "../railways/railways.js";
 import { overWater } from "./water.js";
 
 // ---------------------------------------------------------------- distances

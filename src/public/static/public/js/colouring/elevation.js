@@ -1,9 +1,9 @@
 // The height above sea level colouring, limited to Great Britain.
 
-import { layerGroup, map, mapEl, streetMapDrawn } from "./basemap.js";
+import { layerGroup, map, mapEl, streetMapDrawn } from "../common/basemap.js";
 import { rgb } from "./colour-maps.js";
-import { gradientScale, info } from "./panels.js";
-import { TILE, escapeHtml, fetchJson, fmt, fmtTenths, imagePixels, loadImage, once } from "./util.js";
+import { gradientScale, info } from "../common/panels.js";
+import { TILE, escapeHtml, fetchJson, fmt, fmtTenths, imagePixels, loadImage, once } from "../common/util.js";
 
 const GB_OUTLINE_URL = mapEl.dataset.gbOutlineUrl;
 

@@ -90,3 +90,35 @@ html, body { height: 100%; margin: 0; }
     display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px;
     border: 2px solid #1a1a1a; border-radius: 50%; background: #fff;
 }
+
+/* Editing the railways: the user's project, and the lines picked */
+.edit-panel { max-height: calc(100vh - 110px); overflow-y: auto; }
+.edit-panel.edit-open { width: 260px; }
+.edit-panel hr { margin: 8px 0; }
+.edit-buttons { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.edit-field { display: grid; grid-template-columns: 95px 1fr; align-items: center; gap: 6px; margin: 3px 0; font-size: 12px; }
+.edit-field .form-select, .edit-field .form-control { min-width: 0; padding-top: 1px; padding-bottom: 1px; font-size: 12px; }
+.edit-field-changed label { font-weight: 600; }
+.edit-message { margin: 6px 0; padding: 4px 6px; border-radius: 4px; background: #fff3cd; font-size: 12px; }
+.edit-list { max-height: 150px; overflow-y: auto; }
+.edit-list button {
+    display: block; width: 100%; padding: 2px 4px; border: 0; border-radius: 3px;
+    background: none; text-align: left; font-size: 12px;
+}
+.edit-list button:hover { background: rgba(0, 0, 0, 0.06); }
+.edit-dropping { outline: 4px dashed #0d6efd; outline-offset: -4px; }
+/* It's tall once a line is picked: the legend and hover info, below it, move beside it */
+#map:has(.edit-open) .leaflet-bottom.leaflet-left { left: 272px; }
+/* Drawing, and the handles on the points of a line being moved */
+#map.edit-drawing { cursor: crosshair; }
+.edit-handle { border: 2px solid #0077b6; border-radius: 50%; background: #fff; cursor: move; }
+.edit-handle-end { background: #ffe14d; }
+.edit-handle-new { opacity: 0.55; }
+/* The right-click menu */
+.edit-menu { position: absolute; z-index: 1100; padding: 4px; cursor: default; }
+.edit-menu button {
+    display: block; width: 100%; padding: 4px 10px; border: 0; border-radius: 3px;
+    background: none; text-align: left; white-space: nowrap;
+}
+.edit-menu button:hover, .edit-menu button:focus { background: rgba(0, 0, 0, 0.08); outline: none; }
+.edit-menu hr { margin: 4px 0; }

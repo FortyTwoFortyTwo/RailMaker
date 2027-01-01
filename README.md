@@ -14,6 +14,11 @@ src/
     management/commands/   builds the map's data
     map_data/              what those commands share, and the map's colours: railway_categories.json
                            (needs build_railways run again) and colour_maps.json (just a reload)
+    static/public/js/      the map's scripts: map.js starts the page, and the folders have
+      common/              the street map, panels, page link and helpers the others share
+      colouring/           the coloured areas and heights, and distances to stations
+      railways/            the railway lines and stations, their legend and hover text
+      editing/             changing the railways
 ```
 
 New features go in their own app next to `public/`, with their own `templates/<app>/` and `static/<app>/` folders. Add each app to `INSTALLED_APPS` and `railmaker/urls.py`.
@@ -57,6 +62,12 @@ Each source is looked up fresh on every run, so a new release is picked up witho
 The map's data tests are skipped until the data has been built.
 
 Commands run through `manage.py` use debug mode unless `DEBUG` is set in the environment. The production server (`wsgi.py`) does not, and needs `SECRET_KEY` set.
+
+## Changing the railways
+
+**Edit railways**, on the map, lets anyone change the lines: click one (or, zoomed out, a whole route section) and change its speed, electrification, number of tracks, status, operator and so on, move its points, or remove it. New lines can be drawn, and stations added, changed, moved and removed; places snap to lines nearby unless Alt is held. Right-clicking the map gives a menu of the same things for that spot. The changes are a project, drawn over the OpenStreetMap data, which is never modified. **Download** saves it as a `.railmaker.json` file, and **Upload** (or dropping the file on the map) opens it again. Nothing is stored on the server; the browser keeps a backup copy, so a reload brings it back.
+
+It's all in the browser, in `static/public/js/editing/`: `project.js` has the file's format and checks it, `project-lines.js` works out the route sections and overview from the changed tracks, `edit-shapes.js` draws and moves things on the map, `edit-menu.js` is the right-click menu, and `edit-panel.js` is the panel. Map data built before this needs `build_railways` run again for changes to show when zoomed out.
 
 ## Environment variables
 
