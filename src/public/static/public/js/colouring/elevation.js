@@ -3,6 +3,7 @@
 import { layerGroup, map, mapEl, streetMapDrawn } from "../common/basemap.js";
 import { rgb } from "./colour-maps.js";
 import { gradientScale, info } from "../common/panels.js";
+import { ELEVATION_ATTRIBUTION, ELEVATION_MAX_NATIVE_ZOOM, elevationUrl, heightOf } from "../common/terrain.js";
 import { TILE, escapeHtml, fetchJson, fmt, fmtTenths, imagePixels, loadImage, once } from "../common/util.js";
 
 const GB_OUTLINE_URL = mapEl.dataset.gbOutlineUrl;
@@ -78,11 +79,7 @@ function gbMaskForTile(shapes, coords) {
 }
 
 // ---------------------------------------------------------------- elevation
-// Terrain Tiles (Mapzen / AWS Open Data) in "terrarium" encoding:
-//   height_m = R * 256 + G + B / 256 - 32768
-// Each tile is decoded in the browser and recoloured with our own ramp.
-const ELEVATION_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
-const ELEVATION_MAX_NATIVE_ZOOM = 15;
+// Each tile (see terrain.js) is decoded in the browser and recoloured with our own ramp.
 
 // A lookup table for a scale's stops ([[metres, [r, g, b]], ...]): one RGB entry per tenth of a
 // metre from the bottom stop to the top one (land below sea level spans only a few metres, so
@@ -146,7 +143,7 @@ function paintElevation(tile, img, mask, coords, seaCovered, { lut, indexOf }) {
     const d = imagePixels(img); // a fresh copy, safe to recolour in place
     const heights = new Float32Array(TILE * TILE);
     for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-        const h = d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768;
+        const h = heightOf(d, i);
         if (mask[i + 3] === 0) {
             heights[p] = NaN; // outside GB
             d[i + 3] = 0;
@@ -176,7 +173,7 @@ const ElevationLayer = L.GridLayer.extend({
             .then(([shapes, seaStyle]) => {
                 const mask = gbMaskForTile(shapes, coords);
                 if (!mask) return done(null, tile); // outside GB: leave the tile empty, skip the download
-                return loadImage(L.Util.template(ELEVATION_URL, coords), { crossOrigin: true }).then(img => {
+                return loadImage(elevationUrl(coords), { crossOrigin: true }).then(img => {
                     paintElevation(tile, img, mask, coords, seaStyle !== null, this.options.ramp);
                     done(null, tile);
                 });
@@ -215,7 +212,7 @@ export function elevationColouring(c, page) {
         ramp: rampOf(stops),
         maxNativeZoom: ELEVATION_MAX_NATIVE_ZOOM,
         opacity: 0.75,
-        attribution: 'Elevation: <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a> (Mapzen, AWS Open Data)',
+        attribution: ELEVATION_ATTRIBUTION,
     });
     layer.on("tileunload", e => tileHeights.delete(tileKey(e.coords)));
     const colouring = {

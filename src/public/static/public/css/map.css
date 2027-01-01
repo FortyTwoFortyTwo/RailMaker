@@ -110,6 +110,24 @@ html, body { height: 100%; margin: 0; }
 .edit-dropping { outline: 4px dashed #0d6efd; outline-offset: -4px; }
 /* It's tall once a line is picked: the legend and hover info, below it, move beside it */
 #map:has(.edit-open) .leaflet-bottom.leaflet-left { left: 272px; }
+/* The height profile of the lines picked, between the legends */
+.profile-panel { position: absolute; z-index: 800; bottom: 26px; left: 580px; right: 250px; max-width: 760px; cursor: default; }
+@media (max-width: 1250px) { .profile-panel { left: 282px; right: 10px; z-index: 1001; } }
+.profile-panel svg { display: block; cursor: crosshair; touch-action: none; }
+.profile-panel svg:focus-visible { outline: 2px solid #0d6efd; }
+.profile-panel text { fill: #666; font-size: 11px; font-variant-numeric: tabular-nums; }
+.profile-grid { stroke: #e3e3e3; }
+.profile-ground { fill: #8a8a8a; fill-opacity: 0.18; }
+.profile-line { fill: none; stroke: #777; stroke-width: 2; stroke-linejoin: round; }
+.profile-line.profile-steep { stroke: #e08a00; stroke-width: 4; }
+.profile-line.profile-very-steep { stroke: #c62828; stroke-width: 4; }
+.profile-pointer { stroke: #222; }
+.profile-panel circle { fill: #222; stroke: #fff; stroke-width: 2; }
+.profile-readout { min-height: 1.4em; font-size: 12px; }
+.profile-keys { display: flex; flex-wrap: wrap; gap: 0 14px; font-size: 12px; }
+.profile-key { display: inline-block; width: 16px; height: 4px; margin-right: 6px; vertical-align: middle; }
+.profile-key.profile-steep { background: #e08a00; }
+.profile-key.profile-very-steep { background: #c62828; }
 /* Drawing, and the handles on the points of a line being moved */
 #map.edit-drawing { cursor: crosshair; }
 .edit-handle { border: 2px solid #0077b6; border-radius: 50%; background: #fff; cursor: move; }

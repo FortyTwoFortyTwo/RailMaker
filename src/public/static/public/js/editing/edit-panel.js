@@ -11,6 +11,7 @@ import {
 import { differentWays, endAt, extended, goesOn, waysFrom, waysFromPlace } from "./curves.js";
 import { onBox } from "./box-select.js";
 import { justDismissed, openMenu } from "./edit-menu.js";
+import { isOn as isProfileOn, setOn as setProfileOn, showProfile } from "./profile-panel.js";
 import * as railways from "../railways/railways.js";
 import * as shapes from "./edit-shapes.js";
 import { escapeHtml, fmt } from "../common/util.js";
@@ -171,6 +172,8 @@ function pickedHtml() {
         (types.includes("line") ? button("route", "fa-route", "Whole section", { title: "Pick every track of this route section" }) : "") +
         (there.length && types.length === 1 && (there.length === 1 || types[0] === "line") ? button("carryOn", "fa-arrow-trend-up", shapes.hasChosenPoint() ? "Continue from point" : "Continue line",
             { title: `Carry on the way ${types[0] === "station" ? "the line here" : "this one"} is going. From its end it's made longer, and from anywhere else it's a new line` }) : "") +
+        (there.some(([, { type }]) => type === "line") ? button("profile", "fa-chart-area", "Height profile",
+            { style: isProfileOn() ? "secondary" : "outline-secondary", pressed: isProfileOn(), title: "Height profile: show the height of the ground along it" }) : "") +
         (there.length ? button("remove", "fa-trash", "Remove", { style: "outline-danger", title: "Remove (Del)" }) : "") +
         (lines.some(([id]) => project.changes.has(id) && !isAdded(id)) ? button("original", "fa-rotate-left", "Back to original") : "") +
         button("unpick", "fa-xmark", "Done") + `</div>`;
@@ -281,6 +284,7 @@ function refresh() {
     showHandles();
     render();
     mark();
+    showProfile([...ofType("line")].filter(([id]) => !isRemoved(id)).map(([id, line]) => nowOf(id, line).coordinates));
 }
 
 // ------------------------------------------------------------- changing things
@@ -797,6 +801,10 @@ const ACTIONS = {
         stopTool();
         picked = new Map();
         refresh();
+    },
+    profile() {
+        setProfileOn(!isProfileOn());
+        render();
     },
     async route() {
         const thisPick = ++picking;
