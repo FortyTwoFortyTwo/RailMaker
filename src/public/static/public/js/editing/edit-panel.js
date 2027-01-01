@@ -32,7 +32,8 @@ let drawn = 0;    // clicks of the line being drawn
 let nextClick = "start"; // and what its next is for: see drawLine in edit-shapes.js
 let crowded = false; // too many points in view to move them
 let message = "";
-let question = null; // { text, yes, go }, asked in the panel before something is replaced
+// { text, answers: [{ label, go, style }, ...] }, asked in the panel before something is replaced.
+let question = null;
 let missing = [];    // changed lines and stations the map data doesn't have
 let picking = 0;     // counts picks, as each waits for its lines
 
@@ -197,7 +198,8 @@ function notesHtml() {
     }
     const html = notes.map(note => `<div class="edit-message" role="status">${note}</div>`).join("");
     return !question ? html : html + `<div class="edit-message" role="alert">${escapeHtml(question.text)}<div class="edit-buttons">` +
-        (project.downloaded ? "" : button("download", "fa-download", "Download")) + button("yes", "fa-check", question.yes, { style: "danger" }) +
+        (project.downloaded ? "" : button("download", "fa-download", "Download")) +
+        question.answers.map(({ label, style = "danger" }, i) => button(`answer${i}`, "fa-check", label, { style })).join("") +
         button("no", "fa-xmark", "Cancel") + `</div></div>`;
 }
 
@@ -404,7 +406,7 @@ function download() {
 // Does something that replaces the project, asking first if it has changes not downloaded.
 function replacing(text, yes, go) {
     if (project.downloaded) return go();
-    question = { text: `"${project.name}" has changes you haven't downloaded. ${text}`, yes, go };
+    question = { text: `"${project.name}" has changes you haven't downloaded. ${text}`, answers: [{ label: yes, go }] };
     render();
 }
 
@@ -565,6 +567,13 @@ async function openMenuAt(e) {
     ]);
 }
 
+// Does what the answer clicked says.
+function answer(i) {
+    const { go } = question.answers[i];
+    question = null;
+    go();
+}
+
 const ACTIONS = {
     toggle() {
         stopTool();
@@ -579,30 +588,44 @@ const ACTIONS = {
     redo: () => project.redo(),
     download,
     upload: () => fileInput.click(),
-    new: () => replacing("Start a new one in its place?", "Start new", () => {
-        stopTool();
-        picked = new Map();
-        project.clear();
-    }),
+    // Asks what to start with, even if there's nothing to lose.
+    new() {
+        const style = project.downloaded ? "primary" : "danger";
+        const start = blank => () => {
+            stopTool();
+            picking++;
+            picked = new Map();
+            project.clear(blank);
+        };
+        question = {
+            text: (project.downloaded ? "" : `"${project.name}" has changes you haven't downloaded. `) +
+                "Start a new project with the existing railways, or from scratch, without any lines or stations?",
+            answers: [
+                { label: "Existing railways", go: start(false), style },
+                { label: "From scratch", go: start(true), style },
+            ],
+        };
+        render();
+    },
     // Starts from scratch: takes out the map's own railways, and all that's been changed.
     removeAll() {
         question = {
-            text: "Delete every railway and station, with any changes you've made, and start from scratch?", yes: "Delete everything",
-            go() {
-                stopTool();
-                picking++;
-                picked = new Map();
-                project.update(new Map(), true);
-            },
+            text: "Delete every railway and station, with any changes you've made, and start from scratch?",
+            answers: [{
+                label: "Delete everything",
+                go() {
+                    stopTool();
+                    picking++;
+                    picked = new Map();
+                    project.update(new Map(), true);
+                },
+            }],
         };
         render();
     },
     bringBack: () => project.update(new Map(project.changes), false),
-    yes() {
-        const { go } = question;
-        question = null;
-        go();
-    },
+    answer0: () => answer(0),
+    answer1: () => answer(1),
     no() {
         question = null;
         render();
@@ -701,7 +724,7 @@ function listen() {
         const target = e.target.closest("[data-action]");
         if (!target) return;
         message = "";
-        if (question && !["yes", "no", "download"].includes(target.dataset.action)) question = null;
+        if (question && !["answer0", "answer1", "no", "download"].includes(target.dataset.action)) question = null;
         Promise.resolve(ACTIONS[target.dataset.action](target)).catch(failed);
     });
     div.addEventListener("change", e => {

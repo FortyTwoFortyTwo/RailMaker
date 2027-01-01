@@ -232,8 +232,9 @@ export class Project {
         this.reset(opened);
         this.changed();
     }
-    clear() {
-        this.open({ name: UNTITLED, changes: new Map() });
+    // Starts a new one: with the map's own railways, or blank.
+    clear(blank = false) {
+        this.open({ name: UNTITLED, changes: new Map(), blank });
     }
 
     rename(name) {
