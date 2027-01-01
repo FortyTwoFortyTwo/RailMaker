@@ -2,6 +2,7 @@
 // sections made from them (one line per route, drawn zoomed out), and the overview. Nothing
 // here needs the map.
 
+import { tracksBeside, withTrackCount, without } from "./parallel-tracks.js";
 import { changedProperties, coordinatesNow, propertiesNow } from "./project.js";
 
 const isOpen = p => (p.status || "open") === "open";
@@ -94,30 +95,47 @@ function sectionValue(categories, prop, members, tracks) {
 // Properties of a single track that a section never has.
 const TRACK_ONLY = ["struct", "track", "operator"];
 
+// A track as it is now, if it's still part of its route section, or null.
+function stillThere(track, lines) {
+    const now = lines.has(track.id) ? lines.get(track.id) : track;
+    return now && isRunning(now.properties) ? now : null;
+}
+// The number of tracks a route's been given on some of its tracks, or null if it hasn't.
+function givenTracks(tracks, edits) {
+    const counts = tracks.filter(m => "route_tracks" in (edits.get(m.id) || {})).map(m => m.properties.route_tracks).filter(Boolean);
+    return counts.length ? mode(counts) : null;
+}
+
 // A route section after its tracks have changed, cut where the changes start and end: a list of
-// features (none where no track is left), or null if none of it has changed. members are its
+// features (none where no track is left), or null if none of it has changed. Adds to recounted
+// the stretches given another number of tracks: { pieces, count }, for withTrackCount. members are its
 // tracks as they were, lines the changed ones by id (null if removed, or moved away from it),
 // and edits what each had changed.
-function changedSection(categories, section, members, lines, edits) {
+function changedSection(categories, section, members, lines, edits, recounted) {
     const runs = [];
     for (const { from, to, tracks } of piecesOf(section, members)) {
         const key = tracks.map(m => m.id).filter(id => lines.has(id)).sort().join();
         let run = runs[runs.length - 1];
         if (!run || run.key !== key) runs.push(run = { key, coordinates: [from], pieces: [] });
         run.coordinates.push(to);
-        run.pieces.push(tracks);
+        run.pieces.push({ from, to, tracks });
     }
     if (runs.every(run => !run.key)) return null;
+    for (const run of runs) {
+        const pieces = run.pieces.map(({ from, to, tracks }) =>
+            ({ from, to, tracks: tracks.map(m => stillThere(m, lines)).filter(Boolean) }));
+        const count = givenTracks([...new Set(pieces.flatMap(({ tracks }) => tracks))], edits);
+        if (count) recounted.push({ pieces, count });
+    }
     return runs.map((run, i) => lineFeature(`${section.id}-${i}`, runProps(categories, section, run, lines, edits), run.coordinates))
         .filter(f => f.properties);
 }
 
 // The properties of one of those, or null if it has no track left.
-function runProps(categories, section, { key, pieces }, lines, edits) {
-    const stillOpen = m => {
-        const now = lines.has(m.id) ? lines.get(m.id) : m;
-        return now && isRunning(now.properties) ? now : null;
-    };
+function runProps(categories, section, run, lines, edits) {
+    const stillOpen = m => stillThere(m, lines);
+    const { key } = run;
+    const pieces = run.pieces.map(({ tracks }) => tracks);
     const members = [...new Set(pieces.flat())];
     const left = members.map(stillOpen).filter(Boolean);
     if (!left.length) return null;
@@ -136,9 +154,8 @@ function runProps(categories, section, { key, pieces }, lines, edits) {
     const now = left.map(m => m.properties);
     const changed = new Set(left.flatMap(m => Object.keys(edits.get(m.id) || {})));
     if (changed.has("route_tracks")) {
-        const counts = left.filter(m => "route_tracks" in (edits.get(m.id) || {}))
-            .map(m => m.properties.route_tracks).filter(Boolean);
-        if (counts.length) props.tracks = props.route_tracks = mode(counts);
+        const count = givenTracks(left, edits);
+        if (count) props.tracks = props.route_tracks = count;
     }
     for (const prop of changed) {
         if (prop === "route_tracks" || prop === "status" || TRACK_ONLY.includes(prop)) continue;
@@ -163,6 +180,37 @@ function newSection({ id, properties, geometry }, alone) {
     return lineFeature(`section-${id}`, props, geometry.coordinates);
 }
 
+// A track drawn beside another to make up the number: like it, but not the one it's named for.
+// It has the same id as a property, so picking it picks the one it's beside.
+function extraTrack({ id, properties }, coordinates, n) {
+    const props = { ...properties, tracks: 1, edited: 1 };
+    for (const prop of ["track", "line"]) delete props[prop];
+    return lineFeature(`${id}+${n}`, props, coordinates);
+}
+
+// Draws each stretch given another number of tracks with that many, in detail (Map of id ->
+// feature): see withTrackCount.
+function drawRecounted(recounted, detail) {
+    const dropped = new Map(); // id -> { track, stretches }
+    let n = 0;
+    for (const { pieces, count } of recounted) {
+        // One standing for several is now drawn as one, with the rest beside it.
+        for (const track of new Set(pieces.flatMap(({ tracks }) => tracks))) {
+            if (track.properties.tracks > 1) detail.set(track.id, { ...track, properties: { ...track.properties, tracks: 1 } });
+        }
+        for (const { track, coordinates } of withTrackCount(pieces, count, dropped)) {
+            const extra = extraTrack(track, coordinates, ++n);
+            detail.set(extra.id, extra);
+        }
+    }
+    for (const [id, { track, stretches }] of dropped) {
+        const { properties, geometry } = detail.get(id) || track;
+        const left = without(geometry.coordinates, stretches);
+        detail.set(id, left.length ? lineFeature(id, properties, left[0]) : null);
+        left.slice(1).forEach((coordinates, i) => detail.set(`${id}/${i + 1}`, lineFeature(`${id}/${i + 1}`, properties, coordinates)));
+    }
+}
+
 // What to draw in place of the map's own lines, given the project's changes to lines, index.json's
 // categories and, for each line changed but not added, where it is on the map: { feature (or null if it's no
 // longer there), sections: [{ section, members }] }, as features. Returns
@@ -172,19 +220,24 @@ export function changedLines(changes, categories, contexts) {
     const lines = new Map();
     const edits = new Map();
     const moved = new Set();
+    // Those drawn as the only line of a route, which the number of tracks given is for.
+    const wholeRoutes = new Set();
     for (const { id, action, properties, coordinates, original } of changes.values()) {
         if (action === "remove") {
             lines.set(id, null);
             continue;
         }
         if (action === "add") {
-            lines.set(id, lineFeature(id, { ...properties, tracks: properties.route_tracks || 1, id, edited: 1 }, coordinates));
+            lines.set(id, lineFeature(id, { ...properties, tracks: 1, id, edited: 1 }, coordinates));
+            wholeRoutes.add(id);
             continue;
         }
         if (coordinates) moved.add(id);
         const { feature } = contexts.get(id);
         const base = feature ? feature.properties : original.properties;
         edits.set(id, properties);
+        const standsAlone = coordinates || !contexts.get(id).sections.length || !isRunning(base);
+        if (standsAlone && "route_tracks" in properties && (base.tracks || 1) >= (base.route_tracks || 1)) wholeRoutes.add(id);
         lines.set(id, lineFeature(id, { ...changedProperties(base, properties), id, edited: 1 },
             coordinates || (feature ? feature.geometry.coordinates : original.coordinates)));
     }
@@ -194,11 +247,12 @@ export function changedLines(changes, categories, contexts) {
     const ids = new Set(lines.keys());
     const features = [];
     const seen = new Set();
+    const recounted = [];
     for (const { sections } of contexts.values()) {
         for (const { section, members } of sections) {
             if (seen.has(section.id)) continue; // another of its tracks' too
             seen.add(section.id);
-            const now = changedSection(categories, section, members, inPlace, edits);
+            const now = changedSection(categories, section, members, inPlace, edits, recounted);
             if (!now) continue;
             detail.set(section.id, null);
             ids.add(section.id);
@@ -206,15 +260,25 @@ export function changedLines(changes, categories, contexts) {
             features.push(...now);
         }
     }
+    drawRecounted(recounted, detail);
+    for (const id of wholeRoutes) {
+        const line = lines.get(id);
+        const one = { ...line, properties: { ...line.properties, tracks: 1 } };
+        detail.set(id, one);
+        tracksBeside(line.geometry.coordinates, line.properties.route_tracks || 1).forEach((coordinates, i) => {
+            const extra = extraTrack(one, coordinates, `r${i + 1}`);
+            detail.set(extra.id, extra);
+        });
+    }
     for (const [id, line] of lines) {
         if (!line || "service" in line.properties) continue;
         const { properties: p, geometry } = line;
         if (!isOpen(p)) {
-            features.push(line);
+            features.push(wholeRoutes.has(id) ? { ...line, properties: { ...p, tracks: p.route_tracks || 1 } } : line);
             continue;
         }
         if (moved.has(id) || !contexts.has(id) || !contexts.get(id).sections.length) {
-            const section = newSection(line, moved.has(id));
+            const section = newSection(line, moved.has(id) && !wholeRoutes.has(id));
             detail.set(section.id, section);
             features.push(section);
         }

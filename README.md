@@ -67,7 +67,7 @@ Commands run through `manage.py` use debug mode unless `DEBUG` is set in the env
 
 **Edit railways**, on the map, lets anyone change the lines: click one (or, zoomed out, a whole route section) and change its speed, electrification, number of tracks, status, operator and so on, move its points, or remove it. New lines can be drawn, and stations added, changed, moved and removed; places snap to lines nearby unless Alt is held. Right-clicking the map gives a menu of the same things for that spot. The changes are a project, drawn over the OpenStreetMap data, which is never modified. **Download** saves it as a `.railmaker.json` file, and **Upload** (or dropping the file on the map) opens it again. Nothing is stored on the server; the browser keeps a backup copy, so a reload brings it back.
 
-It's all in the browser, in `static/public/js/editing/`: `project.js` has the file's format and checks it, `project-lines.js` works out the route sections and overview from the changed tracks, `edit-shapes.js` draws and moves things on the map, `edit-menu.js` is the right-click menu, and `edit-panel.js` is the panel. Map data built before this needs `build_railways` run again for changes to show when zoomed out.
+It's all in the browser, in `static/public/js/editing/`: `project.js` has the file's format and checks it, `project-lines.js` works out the route sections and overview from the changed tracks, `parallel-tracks.js` draws as many tracks as a route is given (zoomed in), `edit-shapes.js` draws and moves things on the map, `edit-menu.js` is the right-click menu, and `edit-panel.js` is the panel. Map data built before this needs `build_railways` run again for changes to show when zoomed out.
 
 ## Environment variables
 

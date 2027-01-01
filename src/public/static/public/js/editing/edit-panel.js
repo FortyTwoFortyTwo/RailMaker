@@ -251,9 +251,17 @@ function failed(err) {
     render();
 }
 
-function setProperty(prop, value) {
+async function setProperty(prop, value) {
+    let lines = picked;
+    if (prop === "route_tracks") {
+        try {
+            lines = new Map([...await givenTracksWith(picked), ...picked]);
+        } catch (err) {
+            return failed(err);
+        }
+    }
     const changes = new Map(project.changes);
-    for (const [id, { type, ...original }] of picked) {
+    for (const [id, { type, ...original }] of lines) {
         if (isRemoved(id)) continue;
         const change = project.changes.get(id);
         if (isAdded(id)) {
@@ -269,6 +277,16 @@ function setProperty(prop, value) {
         }
     }
     project.update(changes);
+}
+
+// The other tracks along the same route sections that have been given a number of tracks, which
+// is the route's: they'd disagree if only these had a new one.
+async function givenTracksWith(lines) {
+    const given = id => !isRemoved(id) && "route_tracks" in editsOf(id);
+    if (![...project.changes.keys()].some(id => !lines.has(id) && !isAdded(id) && given(id))) return new Map();
+    const mapped = [...lines].filter(([id]) => !isAdded(id)).map(([id, { coordinates }]) => ({ id, coordinates }));
+    const ids = (await railways.routeOf(mapped)).filter(id => !lines.has(id) && project.changes.has(id) && given(id));
+    return new Map(ids.map(id => [id, before(project.changes.get(id))]));
 }
 
 // Adds a line or station, and picks it.
