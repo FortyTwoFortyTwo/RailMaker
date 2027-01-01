@@ -1,7 +1,7 @@
 // Curves for drawing lines with: from one point to another, bent towards a third. On coordinates
 // ([lng, lat]). Nothing here needs the map.
 
-import { between, distance, metres, moved, round } from "./geometry.js";
+import { between, distance, isAt, metres, moved, nearestOnLine, round, turn } from "./geometry.js";
 
 const TOLERANCE_M = 0.3; // how far the line can be from the true curve
 const MIN_STEPS = 4;
@@ -45,6 +45,63 @@ export function straightOn(from, through, point, reach = Infinity) {
     return Math.hypot(on[0] - point[0], on[1] - point[1]) > reach ? null : on;
 }
 
+// ----------------------------------------------------------- carrying on a line
+const DIRECTION_M = 5;      // points nearer than this don't give a direction to rely on
+const SAME_WAY_RAD = 0.17;  // ways on this close are the same one: tracks side by side, say
+
+// The first of some places far enough from another to give a direction, or else the last that's
+// not in the same place, or null.
+function towards(at, places) {
+    const far = places.find(place => distance(at, place) >= DIRECTION_M);
+    return far || places.filter(place => distance(at, place) > 0).pop() || null;
+}
+// The ways a line can be carried on from one of its stops, as where each would be coming from
+// (see comingFrom): one from an end, or two from anywhere else.
+export function waysFrom(stops, i) {
+    const points = stops.map(({ point }) => point);
+    const before = (i && stops[i].bend) || towards(points[i], points.slice(0, i).reverse());
+    const after = (i < stops.length - 1 && stops[i + 1].bend) || towards(points[i], points.slice(i + 1));
+    return [before, after].filter(Boolean);
+}
+// The same from a place on a line, or beside it, going the way the line does there.
+export function waysFromPlace(stops, place) {
+    const i = stops.findIndex(({ point }) => isAt(point, place));
+    if (i >= 0) return waysFrom(stops, i);
+    const coordinates = lineThrough(stops);
+    const { point: on, i: next } = nearestOnLine(place, coordinates);
+    return [towards(on, coordinates.slice(0, next).reverse()), towards(on, coordinates.slice(next))]
+        .filter(Boolean).map(from => from.map((v, axis) => v + place[axis] - on[axis]));
+}
+// How far apart two ways on from a place are, in radians.
+const turnBetween = (place, a, b) => turn(metres(a, place), metres(b, place));
+// Ways on from a place without those much the same as one before.
+export const differentWays = (place, ways) => ways.reduce((kept, way) =>
+    kept.some(other => turnBetween(place, other, way) < SAME_WAY_RAD) ? kept : [...kept, way], []);
+// The one of them nearest to the way from there to another place.
+export const wayTo = (place, ways, to) => {
+    const ahead = between(place, to, -1); // where it would be coming from
+    return ways.reduce((best, way) => best && turnBetween(place, best, ahead) <= turnBetween(place, way, ahead) ? best : way, null);
+};
+
+// Which end of a line, as one of its stops, is at a place with the line getting there a way, or
+// -1 if neither is.
+export const endAt = (stops, place, way) => [0, stops.length - 1].find(i => {
+    const [from] = waysFrom(stops, i);
+    return from && isAt(stops[i].point, place) && turnBetween(place, from, way) < SAME_WAY_RAD;
+}) ?? -1;
+// Whether a line goes on from a place the way that another gets there.
+export const goesOn = (stops, place, way) => {
+    const ahead = between(place, way, -1);
+    return waysFromPlace(stops, place).some(from => turnBetween(place, from, ahead) < SAME_WAY_RAD);
+};
+// A line's stops with more, which start where it ends, or at its start if i is 0.
+export function extended(stops, i, more) {
+    if (i > 0) return [...stops, ...more.slice(1)];
+    // Backwards, a bend is for the stretch from what was the stop after.
+    const back = more.map(({ point }, k) => ({ point, bend: k < more.length - 1 ? more[k + 1].bend : null })).reverse();
+    return [...back, ...stops.slice(1)];
+}
+
 // ------------------------------------------------------------- changing a curve
 const SMOOTH_RAD = 0.05;    // a turn smaller than this isn't a corner
 const GENTLE = 0.1;         // the sine of a turn small enough to take care with
@@ -62,9 +119,8 @@ export const shapersOf = stops => stops.flatMap(({ point, bend }, i) =>
 function isSmooth(shapers, k) {
     const [before, here, after] = [shapers[k - 1], shapers[k], shapers[k + 1]];
     if (here.isBend || !before || !after || !(before.isBend || after.isBend)) return false;
-    const [[ax, ay], [bx, by]] = [metres(before.at, here.at), metres(here.at, after.at)];
-    if (!Math.hypot(ax, ay) || !Math.hypot(bx, by)) return false;
-    return Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) < SMOOTH_RAD;
+    const [into, out] = [metres(before.at, here.at), metres(here.at, after.at)];
+    return Boolean(Math.hypot(...into) && Math.hypot(...out)) && turn(into, out) < SMOOTH_RAD;
 }
 
 // Where a bend goes for the line to go straight on from one place through a point. If it can, it
@@ -146,6 +202,10 @@ export function moveShaper(stops, i, isBend, to, alone = false) {
     });
     return out;
 }
+
+// The stops with any at one place moved to another: see moveShaper.
+export const moveFrom = (stops, from, to, alone = false) =>
+    stops.reduce((now, { point }, i) => isAt(point, from) ? moveShaper(now, i, false, to, alone) : now, stops);
 
 // The middle of the stretch to a stop from the one before.
 export function middleOf(stops, i) {

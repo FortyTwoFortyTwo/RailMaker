@@ -22,7 +22,8 @@
 //     original    { properties, coordinates }, as it was, so it can still be shown if newer map
 //                 data doesn't have it; not for one added
 
-import { lineThrough } from "./curves.js";
+import { lineThrough, moveFrom } from "./curves.js";
+import { isAt } from "./geometry.js";
 
 const FORMAT = "railmaker-project";
 const FILE_VERSION = 2; // 1 had no blank
@@ -98,6 +99,18 @@ export const coordinatesNow = ({ coordinates, original }) => coordinates || orig
 export const stopsNow = change => change.stops || coordinatesNow(change).map(point => ({ point, bend: null }));
 // A line's shape for a change, from its stops, which are only kept if it has curves.
 export const shapeOf = stops => ({ coordinates: lineThrough(stops), stops: stops.some(({ bend }) => bend) ? stops : undefined });
+
+// The project's lines with a point exactly at a station, as snapping to it gives them, so they
+// move with it: [{ id, stops }, ...]. The map's own lines aren't, unless they've been changed.
+export const linesAt = (changes, station) => [...changes.values()]
+    .filter(({ type, action }) => type === "line" && action !== "remove")
+    .map(change => ({ id: change.id, stops: stopsNow(change) }))
+    .filter(({ stops }) => stops.some(({ point }) => isAt(point, station)));
+// Those lines once the station's moved.
+export const movedWith = (lines, from, to, alone) => lines.map(({ id, stops }) => ({ id, stops: moveFrom(stops, from, to, alone) }));
+// The changes with some of their lines, [{ id, stops }, ...], in new shapes.
+export const withShapes = (changes, lines) =>
+    new Map([...changes, ...lines.map(({ id, stops }) => [id, { ...changes.get(id), ...shapeOf(stops) }])]);
 
 // --------------------------------------------------------------- checking a file
 class ProjectError extends Error {}

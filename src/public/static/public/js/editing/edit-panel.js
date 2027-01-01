@@ -5,8 +5,9 @@
 import { map, mapEl } from "../common/basemap.js";
 import {
     CRS_PATTERN, MAX_BYTES, NEW_LINE, NUMBER_RANGES, Project, changedProperties, coordinatesNow, editableProps, fileName,
-    newId, newStation, propertiesNow, readProject, shapeOf, stopsNow, withProperty,
+    linesAt, movedWith, newId, newStation, propertiesNow, readProject, shapeOf, stopsNow, withProperty, withShapes,
 } from "./project.js";
+import { differentWays, endAt, extended, goesOn, waysFrom, waysFromPlace } from "./curves.js";
 import { onBox } from "./box-select.js";
 import { justDismissed, openMenu } from "./edit-menu.js";
 import * as railways from "../railways/railways.js";
@@ -69,6 +70,10 @@ const nowOf = (id, { properties, coordinates }) => {
     const change = project.changes.get(id);
     return change ? { properties: propertiesNow(change), coordinates: coordinatesNow(change) } : { properties, coordinates };
 };
+const stopsOf = (id, { coordinates }) => stopsNow(project.changes.get(id) || { coordinates });
+// The change there is to a line or station, or else one that doesn't change anything yet.
+const changeOf = (id, { type, ...original }) =>
+    project.changes.get(id) || { type, id, action: "edit", properties: {}, original };
 const ofType = type => new Map([...picked].filter(([, one]) => one.type === type));
 const TYPES = ["line", "station"];
 const NOUNS = { line: "track", station: "station" };
@@ -104,6 +109,7 @@ function fieldHtml(type, prop, lines) {
 
 const LINE_HINTS = {
     start: "Click where the line starts.",
+    startEnd: "Click the end of the line to carry on from.",
     point: "Click the next point along the line.",
     bend: "Click where the line should bend towards: the further out, the curvier.",
     nextBend: "Click for how curvy it is next: the further away, the curvier. It carries on the way the line's going.",
@@ -114,7 +120,7 @@ function toolHtml() {
         const mode = (action, icon, label, on) => button(action, icon, label, { style: on ? "secondary" : "outline-secondary", pressed: on });
         return `<div class="edit-buttons">` + mode("drawCurved", "fa-bezier-curve", "Curved", shapes.isCurved()) +
             mode("drawStraight", "fa-slash", "Straight", !shapes.isCurved()) + `</div>` +
-            `<div class="legend-note"><strong>${LINE_HINTS[nextClick === "bend" && drawn > 1 ? "nextBend" : nextClick]}</strong> Double-click to end the line. It snaps to lines nearby, unless you hold Alt.</div>` +
+            `<div class="legend-note"><strong>${LINE_HINTS[nextClick]}</strong> Double-click to end the line. It snaps to stations and lines nearby, unless you hold Alt.</div>` +
             `<div class="edit-buttons">` + button("finish", "fa-check", "Finish", { disabled: drawn < 2, style: "primary" }) +
             button("undoPoint", "fa-arrow-rotate-left", "Undo click", { disabled: !drawn }) + button("stop", "fa-xmark", "Cancel") + `</div>`;
     }
@@ -125,11 +131,11 @@ function toolHtml() {
 // How to move what's picked.
 function movingHint(there) {
     if (there.length > 1) return "Pick a single track to move its points, or a single station to move it.";
-    if (there[0][1].type === "station") return "Drag the station to move it. It snaps to a line nearby, unless you hold Alt.";
+    if (there[0][1].type === "station") return "Drag the station to move it, with any lines you've snapped to it. It snaps to a line nearby, unless you hold Alt.";
     if (crowded) return "Zoom in to see this line's points.";
     const { stops } = project.changes.get(there[0][0]) || {};
     return "Drag a point to move it, or a faint one to add a point. Right-click a point to take it out, or click it " +
-        "(it turns orange) and press Del. The ends snap to other lines." + (!stops ? "" :
+        "(it turns orange) and press Del. Points snap to stations, and the ends to other lines too, unless you hold Alt." + (!stops ? "" :
         " Drag a square to change a curve, or right-click it to make that stretch straight. Other squares move if " +
         "they need to, to keep curves smoothly joined, unless you hold Alt.");
 }
@@ -162,6 +168,8 @@ function pickedHtml() {
         (!there.length ? "" : `<div class="legend-note">${movingHint(there)}</div>` + types.map(fields).join("")) +
         `<div class="edit-buttons">` +
         (types.includes("line") ? button("route", "fa-route", "Whole section", { title: "Pick every track of this route section" }) : "") +
+        (there.length && types.length === 1 && (there.length === 1 || types[0] === "line") ? button("carryOn", "fa-arrow-trend-up", shapes.hasChosenPoint() ? "Continue from point" : "Continue line",
+            { title: `Carry on the way ${types[0] === "station" ? "the line here" : "this one"} is going. From its end it's made longer, and from anywhere else it's a new line` }) : "") +
         (there.length ? button("remove", "fa-trash", "Remove", { style: "outline-danger", title: "Remove (Del)" }) : "") +
         (lines.some(([id]) => project.changes.has(id) && !isAdded(id)) ? button("original", "fa-rotate-left", "Back to original") : "") +
         button("unpick", "fa-xmark", "Done") + `</div>`;
@@ -345,25 +353,27 @@ let movedHere = false; // while the handles are what's changing the project
 function startMoving() {
     const [[id, was]] = picked.size === 1 ? picked : [[null]];
     if (id === null || isRemoved(id)) return stopTool();
-    const changed = shape => {
-        const { type, ...original } = was;
-        const change = project.changes.get(id) || { type, id, action: "edit", properties: {}, original };
+    const changed = (shape, lines = []) => {
         movedHere = true;
-        project.update(new Map(project.changes).set(id, { ...change, ...shape }));
+        project.update(withShapes(new Map(project.changes).set(id, { ...changeOf(id, was), ...shape }), lines));
         movedHere = false;
     };
     using = "move";
     moving = id;
     if (was.type === "station") {
-        return shapes.moveStation(nowOf(id, was).coordinates, { changed: coordinates => changed({ coordinates }) });
+        return shapes.moveStation(nowOf(id, was).coordinates, {
+            linesAt: point => linesAt(project.changes, point),
+            changed: (coordinates, lines) => changed({ coordinates }, lines),
+        });
     }
-    shapes.moveLine(id, stopsNow(project.changes.get(id) || { original: was }), {
+    shapes.moveLine(id, stopsOf(id, was), {
         changed: stops => changed(shapeOf(stops)),
         crowded(now) {
             if (now === crowded) return;
             crowded = now;
             render();
         },
+        chose: render,
     });
 }
 function stopTool() {
@@ -371,6 +381,56 @@ function stopTool() {
     using = null;
     moving = null;
     crowded = false;
+}
+
+// Draws a line that carries on those at a place, or within some metres of it: see drawLine in
+// edit-shapes.js.
+const AT_STATION_M = 100; // how far its lines can be from a station's place on the map
+async function carryOnFrom(place, reach) {
+    const thisPick = ++picking;
+    const lines = await railways.linesNear(place, reach);
+    if (thisPick !== picking) return;
+    const ways = differentWays(place, lines.flatMap(line => waysFromPlace(stopsOf(line.id, line), place)));
+    if (ways.length) return ACTIONS.drawLine(null, { starts: [{ point: place, ways }] });
+    message = "There's no line here to continue.";
+    render();
+}
+
+// Adds a line that carries on from a place, where it was coming from way. If that's the end of a
+// line, it's made longer instead, unless there's another that goes on from there already. Of
+// several lines ending there, it's one of those in preferred if it can be.
+async function addOnto(stops, way, preferred) {
+    const place = stops[0].point;
+    const near = (await railways.linesNear(place, 1)).map(line => ({ id: line.id, stops: stopsOf(line.id, line) }));
+    const ending = near.filter(line => endAt(line.stops, place, way) >= 0
+        && !near.some(other => other !== line && goesOn(other.stops, place, way)));
+    for (const { id } of ending.sort((a, b) => preferred.has(b.id) - preferred.has(a.id))) {
+        // What's drawn can be only part of it.
+        const was = asItWas(id, "line", project.changes.has(id) ? null : await railways.originalLineAt(id, place));
+        if (!was) continue;
+        const now = stopsOf(id, was);
+        const i = endAt(now, place, way);
+        if (i < 0) continue;
+        picked = new Map([[id, was]]);
+        project.update(new Map(project.changes).set(id, { ...changeOf(id, was), ...shapeOf(extended(now, i, stops)) }));
+        return;
+    }
+    add("line", { ...NEW_LINE }, shapeOf(stops));
+}
+
+// The ends of several lines picked, such as a route section's tracks, except where two of them
+// meet: as drawLine takes them.
+function endsOfPicked() {
+    const ends = new Map(); // the place, as text -> { point, ways }, or null if they meet there
+    for (const [id, line] of ofType("line")) {
+        if (isRemoved(id)) continue;
+        const stops = stopsOf(id, line);
+        for (const i of [0, stops.length - 1]) {
+            const { point } = stops[i];
+            ends.set(point.join(), ends.has(point.join()) ? null : { point, ways: waysFrom(stops, i) });
+        }
+    }
+    return [...ends.values()].filter(Boolean);
 }
 
 // Reads a field the user has changed, and gives its value to what it's for.
@@ -448,19 +508,18 @@ function goTo(shapesToShow) {
 const before = change => ({
     type: change.type, ...(change.original || { properties: change.properties, coordinates: change.coordinates }),
 });
+// A line or station as it was, for picked: from the project if it's changed it, or the map's
+// feature for it. Null if there's neither.
+function asItWas(id, type, feature) {
+    if (project.changes.has(id)) return before(project.changes.get(id));
+    return feature ? { type, properties: feature.properties, coordinates: feature.geometry.coordinates } : null;
+}
 // The lines or stations with some ids, as they were: from the project if it's changed them, or
 // the map.
 async function originalsOf(ids, type) {
     const unchanged = ids.filter(id => !project.changes.has(id));
     const found = await (type === "line" ? railways.originalLines(unchanged) : railways.originalStations(unchanged));
-    const out = new Map();
-    for (const id of ids) {
-        const change = project.changes.get(id);
-        const f = found.get(id);
-        if (change) out.set(id, before(change));
-        else if (f) out.set(id, { type, properties: f.properties, coordinates: f.geometry.coordinates });
-    }
-    return out;
+    return new Map(ids.map(id => [id, asItWas(id, type, found.get(id))]).filter(([, one]) => one));
 }
 
 // Picks the station or lines under a click; with Shift or Ctrl, adds them to those picked, or
@@ -550,15 +609,17 @@ async function openMenuAt(e) {
     };
     // Picks what's there, then does something with it.
     const withIt = (icon, label, go = () => {}) =>
-        ({ icon, label, go: opened(() => pickThese(found).then(done => { if (done) go(); }).catch(failed)) });
+        ({ icon, label, go: opened(() => pickThese(found).then(done => done && go()).catch(failed)) });
     const one = found.station.length ? "station" : found.line.length > 1 ? "route section" : "track";
     openMenu(e.containerPoint, [
         ...(!hasAny(found) ? [] : [
             withIt("fa-pen", `Change this ${one}`),
+            withIt("fa-arrow-trend-up", "Continue the line from here", found.station.length ? () => ACTIONS.carryOn()
+                : () => carryOnFrom(shapes.placeAt(e.latlng).point, 1)),
             withIt("fa-trash", `Remove this ${one}`, ACTIONS.remove),
             null,
         ]),
-        { icon: "fa-route", label: "Start a line here", go: opened(() => ACTIONS.drawLine(null, shapes.placeAt(e.latlng, { event: e.originalEvent }).point)) },
+        { icon: "fa-route", label: "Start a line here", go: opened(() => ACTIONS.drawLine(null, { start: shapes.placeAt(e.latlng, { event: e.originalEvent, stations: true }).point })) },
         { icon: "fa-plus", label: "Add a station here", go: opened(() => {
             const { point, line } = shapes.placeAt(e.latlng, { event: e.originalEvent });
             picking++;
@@ -630,23 +691,33 @@ const ACTIONS = {
         question = null;
         render();
     },
-    drawLine(_, start) {
+    drawLine(_, { start, starts = [] } = {}) {
         picking++;
+        const preferred = new Set(picked.keys());
         picked = new Map();
         shapes.drawLine({
             start,
+            starts,
             changed(clicks, next) {
                 drawn = clicks;
                 nextClick = next;
                 render();
             },
-            done(stops) {
+            done(stops, way) {
                 using = null;
+                if (way) return addOnto(stops, way, preferred).catch(failed);
                 add("line", { ...NEW_LINE }, shapeOf(stops));
             },
         });
         using = "line";
         refresh();
+    },
+    // Carries on the line picked, from the point chosen or an end, or the lines at the station picked.
+    carryOn() {
+        const [[id, one]] = [...picked].filter(([each]) => !isRemoved(each));
+        if (one.type === "station") return carryOnFrom(nowOf(id, one).coordinates, AT_STATION_M);
+        const starts = picked.size === 1 ? shapes.waysOn() : endsOfPicked();
+        if (starts.length) ACTIONS.drawLine(null, { starts });
     },
     addStation() {
         picking++;
@@ -688,8 +759,14 @@ const ACTIONS = {
         render();
     },
     original() {
-        const changes = new Map(project.changes);
-        for (const id of picked.keys()) if (!isAdded(id)) changes.delete(id);
+        let changes = new Map(project.changes);
+        const putBack = [...picked.keys()].filter(id => changes.has(id) && !isAdded(id)).map(id => changes.get(id));
+        putBack.forEach(({ id }) => changes.delete(id));
+        // Lines go back with a station that was moved.
+        for (const { type, action, coordinates, original } of putBack) {
+            if (type !== "station" || action === "remove" || !coordinates) continue;
+            changes = withShapes(changes, movedWith(linesAt(changes, coordinates), coordinates, original.coordinates));
+        }
         project.update(changes);
     },
     unpick() {

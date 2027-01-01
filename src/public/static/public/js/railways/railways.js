@@ -74,6 +74,15 @@ function blocksIn(west, south, east, north) {
 const loadFeatures = keys => Promise.all(keys.map(loadBlock)).then(blocks =>
     new Map(blocks.flatMap(block => block.features.map(f => [f.id, f]))));
 
+// Puts the project's lines in place of the map's own, by id.
+function withProjectLines(byId) {
+    for (const [id, line] of projectLines.detail) {
+        if (line) byId.set(id, line);
+        else byId.delete(id);
+    }
+    return byId;
+}
+
 // Loads the blocks on screen (when zoomed in far enough) into the detail source, with the
 // project's lines in place of their own.
 function updateDetail() {
@@ -87,12 +96,8 @@ function updateDetail() {
     if (joined === shownKeys) return; // the same blocks as already shown
     loadFeatures(keys).then(byId => {
         if (thisGeneration !== generation) return; // the view has moved on
-        for (const [id, line] of projectLines.detail) {
-            if (line) byId.set(id, line);
-            else byId.delete(id);
-        }
-        gl.getSource("detail").setData(collection([...byId.values()]));
-        shownLines = byId;
+        shownLines = withProjectLines(byId);
+        gl.getSource("detail").setData(collection([...shownLines.values()]));
         shownKeys = joined;
     }).catch(err => console.error(err));
 }
@@ -284,6 +289,18 @@ export async function routeOf(lines) {
     }
     return [...ids];
 }
+// The lines within some metres of a place, and not much further from it than the nearest, which
+// comes first: [{ id, coordinates }, ...]. Whether or not they're on screen.
+const AS_NEAR_M = 15;
+export async function linesNear(place, reach) {
+    const lines = withProjectLines(await loadFeatures(blank ? [] : blocksAround([place])));
+    const near = [...lines].filter(([, { geometry, properties }]) => geometry.type === "LineString" && !properties.sec && !properties.pf)
+        .map(([id, { geometry: { coordinates } }]) => ({ id, coordinates, distance: nearestOn(place, coordinates, 0).distance }))
+        .sort((a, b) => a.distance - b.distance);
+    return near.filter(({ distance }) => distance <= Math.min(reach, near[0].distance + AS_NEAR_M));
+}
+// The map's own feature for a track, given a place on it, or null.
+export const originalLineAt = async (id, place) => (await loadFeatures(blocksAround([place]))).get(id) || null;
 // The map's own features for some tracks on screen, or of a route section that is, by id.
 export async function originalLines(ids) {
     const b = map.getBounds();
@@ -308,22 +325,24 @@ export const originalStations = ids => loadStations().then(({ features }) => {
     return new Map(features.filter(f => wanted.has(f.properties.id)).map(f => [f.properties.id, f]));
 });
 
+// What's drawn within a few pixels of a place on screen, in some layers.
+const SNAP_PX = 12;
+const drawnNear = ({ x, y }, layerIds) => glMap().queryRenderedFeatures(
+    [[x - SNAP_PX, y - SNAP_PX], [x + SNAP_PX, y + SNAP_PX]], { layers: layerIds });
 // The nearest place on a line shown to a place on the map, if it's within a few pixels:
 // { point: [lng, lat], line: its properties }, or null. Ends of lines come first. Leaves out the
-// line with the id except.
-const SNAP_PX = 12;
-export function snap(latlng, except) {
+// lines with the ids in except.
+export function snap(latlng, except = []) {
     const gl = glMap();
     if (!gl || colouring === "off" || map.getZoom() < index.detail_min_zoom || !gl.getLayer(lineIds[0])) return null;
-    const p = gl.project([latlng.lng, latlng.lat]);
-    const near = gl.queryRenderedFeatures([[p.x - SNAP_PX, p.y - SNAP_PX], [p.x + SNAP_PX, p.y + SNAP_PX]], { layers: lineIds });
+    const near = drawnNear(gl.project([latlng.lng, latlng.lat]), lineIds);
     // A route section stands for its tracks.
     const ids = new Set(near.flatMap(({ properties: l }) => l.sec ? JSON.parse(l.ways) : [l.id]));
     const at = map.latLngToContainerPoint(latlng);
     const reach = map.distance(latlng, map.containerPointToLatLng(at.add([SNAP_PX, 0])));
     let best = null;
     for (const id of ids) {
-        const line = id === except ? null : shownLines.get(id);
+        const line = except.includes(id) ? null : shownLines.get(id);
         if (!line) continue;
         const found = nearestOn([latlng.lng, latlng.lat], line.geometry.coordinates, reach);
         if (found.distance > reach) continue;
@@ -333,9 +352,38 @@ export function snap(latlng, except) {
     }
     return best;
 }
+// The nearest station shown to a place on the map, if it's within a few pixels: [lng, lat], or
+// null, also until stationPoints are known, as lines only go with a station they're exactly at
+// and what's drawn is rounded. Tram stops and closed stations count, but not signal boxes, depots or turntables.
+const STOPPING_PLACES = ["station", "metro", "tram_stop", "closed"];
+export function snapToStation(latlng) {
+    const gl = glMap();
+    if (!gl || colouring === "off" || !gl.getLayer("stations-dot")) return null;
+    const p = gl.project([latlng.lng, latlng.lat]);
+    let best = null;
+    for (const { properties } of drawnNear(p, ["stations-dot", "places-dot"])) {
+        const point = STOPPING_PLACES.includes(properties.place) && stationPoints().get(properties.id);
+        if (!point) continue;
+        const at = gl.project(point);
+        const distance = Math.hypot(at.x - p.x, at.y - p.y);
+        if (distance <= SNAP_PX && (!best || distance < best.distance)) best = { point, distance };
+    }
+    return best && best.point;
+}
+// Where each station is, by id, with the project's changes: empty until they've loaded.
+let pointsOf = { features: null, points: new Map() };
+function stationPoints() {
+    const features = changedPlaces ? changedPlaces.features : mapStations;
+    if (features !== pointsOf.features) {
+        pointsOf = { features, points: new Map((features || []).map(f => [f.properties.id, f.geometry.coordinates])) };
+    }
+    return pointsOf.points;
+}
 export const whenLoaded = () => loadIndex().then(() => index);
-// Turns the railways on, if they're off.
+// Gets ready for editing: turns the railways on, if they're off, and loads where the stations
+// are, for stationPoints.
 export function turnOn() {
+    loadStations().catch(err => console.error(err));
     if (colouring !== "off") return;
     set(Object.keys(colourings)[0]);
     changed();
@@ -518,7 +566,11 @@ function applyFilter() {
 // Every station the filters leave shown, in view or not, as GeoJSON features: those drawn
 // as stations (metro and closed ones too, if shown), and tram stops. With the railways off
 // or zoomed out too far to draw them, the ones that would be.
-const loadStations = once(() => loadIndex().then(() => fetchJson(dataUrl("stations.geojson"), "Stations")));
+let mapStations = null; // the map's own, once they've loaded
+const loadStations = once(() => loadIndex().then(() => fetchJson(dataUrl("stations.geojson"), "Stations")).then(stations => {
+    mapStations = stations.features;
+    return stations;
+}));
 export function shownStations() {
     return loadStations().then(({ features }) => {
         const all = railwayLayers(index, Object.values(colourings)[0]);
