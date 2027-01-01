@@ -94,6 +94,18 @@ export function changedProperties(original, changed) {
 // What a change makes of its line or station, or what it was, if it's been removed.
 export const propertiesNow = ({ action, properties, original }) => action === "add" ? properties
     : changedProperties(original.properties, properties);
+// The properties for a new line that's part of a change's. Its number of tracks is how many that's
+// drawn as: one of a route's tracks is just the one.
+export function propertiesOfPart(change, categories) {
+    const now = propertiesNow(change);
+    const { tracks = 1, route_tracks: along = 1 } = (change.original || change).properties;
+    const standsForAll = change.action === "add" || ("route_tracks" in change.properties && tracks >= along);
+    const props = { route_tracks: (standsForAll && now.route_tracks) || (change.action === "add" ? 1 : tracks) };
+    for (const prop of [...editableProps("line", categories), ...DETAIL_PROPS]) {
+        if (prop !== "route_tracks" && isValid(categories, prop, now[prop])) props[prop] = now[prop];
+    }
+    return props;
+}
 export const coordinatesNow = ({ coordinates, original }) => coordinates || original.coordinates;
 // What a change's line is made from: see lineThrough.
 export const stopsNow = change => change.stops || coordinatesNow(change).map(point => ({ point, bend: null }));

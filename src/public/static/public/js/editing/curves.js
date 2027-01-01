@@ -221,6 +221,10 @@ export function withMiddle(stops, i) {
         ...stops.slice(i + 1)];
 }
 
+// The stops up to one and from it on, as two lines, or null if it's an end.
+export const splitAt = (stops, i) => i <= 0 || i >= stops.length - 1 ? null
+    : [stops.slice(0, i + 1), [{ ...stops[i], bend: null }, ...stops.slice(i + 1)]];
+
 // The stops without one. Two curves become one, leaving and arriving the way they did if it can.
 export function withoutStop(stops, i) {
     const left = stops.filter((_, k) => k !== i).map(({ point, bend }) => ({ point, bend }));

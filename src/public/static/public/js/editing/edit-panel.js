@@ -5,7 +5,8 @@
 import { map, mapEl } from "../common/basemap.js";
 import {
     CRS_PATTERN, MAX_BYTES, NEW_LINE, NUMBER_RANGES, Project, changedProperties, coordinatesNow, editableProps, fileName,
-    linesAt, movedWith, newId, newStation, propertiesNow, readProject, shapeOf, stopsNow, withProperty, withShapes,
+    linesAt, movedWith, newId, newStation, propertiesNow, propertiesOfPart, readProject,
+    shapeOf, stopsNow, withProperty, withShapes,
 } from "./project.js";
 import { differentWays, endAt, extended, goesOn, waysFrom, waysFromPlace } from "./curves.js";
 import { onBox } from "./box-select.js";
@@ -134,8 +135,8 @@ function movingHint(there) {
     if (there[0][1].type === "station") return "Drag the station to move it, with any lines you've snapped to it. It snaps to a line nearby, unless you hold Alt.";
     if (crowded) return "Zoom in to see this line's points.";
     const { stops } = project.changes.get(there[0][0]) || {};
-    return "Drag a point to move it, or a faint one to add a point. Right-click a point to take it out, or click it " +
-        "(it turns orange) and press Del. Points snap to stations, and the ends to other lines too, unless you hold Alt." + (!stops ? "" :
+    return "Drag a point to move it, or a faint one to add a point. Right-click a point to delete it or split the line there, " +
+        "or click it (it turns orange) and press Del. Points snap to stations, and the ends to other lines too, unless you hold Alt." + (!stops ? "" :
         " Drag a square to change a curve, or right-click it to make that stretch straight. Other squares move if " +
         "they need to, to keep curves smoothly joined, unless you hold Alt.");
 }
@@ -374,6 +375,7 @@ function startMoving() {
             render();
         },
         chose: render,
+        menu: openPointMenu,
     });
 }
 function stopTool() {
@@ -586,6 +588,15 @@ function mapClicked(e) {
     pick(e).catch(failed);
 }
 
+// The menu for a point of the line picked, which has just been chosen.
+function openPointMenu(at) {
+    openMenu(at, [
+        { icon: "fa-trash", label: "Delete this point", go: ACTIONS.deleteKey },
+        ...(shapes.halves() ? [{ icon: "fa-scissors", label: "Split into two lines here", go: ACTIONS.split }] : []),
+        { icon: "fa-arrow-trend-up", label: "Continue the line from here", go: ACTIONS.carryOn },
+    ]);
+}
+
 // The menu for a right-click: for the line being drawn, or else for what's there and what can be
 // added. It opens the panel, if what's chosen needs it.
 async function openMenuAt(e) {
@@ -757,6 +768,19 @@ const ACTIONS = {
         if (done === null) return ACTIONS.remove();
         if (!done) message = "A line needs two points. To remove all of it, click Remove.";
         render();
+    },
+    // Splits the line picked at the point chosen: it's then the part up to there, and the rest is a
+    // new line like it.
+    split() {
+        const halves = shapes.halves();
+        if (!halves) return;
+        const [[id, was]] = picked;
+        const change = changeOf(id, was);
+        const rest = newId();
+        stopTool(); // for the handles to be put back on just its part
+        project.update(new Map(project.changes)
+            .set(id, { ...change, ...shapeOf(halves[0]) })
+            .set(rest, { type: "line", id: rest, action: "add", properties: propertiesOfPart(change, index.categories), ...shapeOf(halves[1]) }));
     },
     original() {
         let changes = new Map(project.changes);

@@ -7,7 +7,7 @@ import { snap, snapToStation } from "../railways/railways.js";
 import { isAt, round } from "./geometry.js";
 import { movedWith } from "./project.js";
 import {
-    comingFrom, curveTo, lineThrough, middleOf, moveShaper, shapersOf, straightOn, wayTo, waysFrom,
+    comingFrom, curveTo, lineThrough, middleOf, moveShaper, shapersOf, splitAt, straightOn, wayTo, waysFrom,
     withMiddle, withoutStop,
 } from "./curves.js";
 
@@ -18,7 +18,7 @@ const MIDPOINT_MIN_PX = 36;    // stretches shorter than this on screen have no 
 const STYLE = { color: "#00b7ff", weight: 4, smoothFactor: 0, interactive: false }; // curves as they are, not simplified
 const GUIDE_STYLE = { ...STYLE, color: "#555", weight: 1, dashArray: "2 4" };
 
-// The one in use: { stop, click, and optionally undo, finish, modeChanged, deletePoint, waysOn }.
+// The one in use: { stop, click, and optionally undo, finish, modeChanged, deletePoint, waysOn, halves }.
 let tool = null;
 // The point or bend of a line clicked last, for deletePoint: { id: the line's, i, isBend }. It's
 // kept while the same line's handles are put back, after undoing say.
@@ -38,6 +38,8 @@ export const deletePoint = () => tool && tool.deletePoint ? tool.deletePoint() :
 // Where the line being moved can be carried on from, as drawLine takes them: the point chosen, or
 // else either end. Empty if none is.
 export const waysOn = () => tool && tool.waysOn ? tool.waysOn() : [];
+// The line being moved as two, split at the point chosen: each one's stops. Null if it can't be.
+export const halves = () => hasChosenPoint() ? tool.halves() : null;
 // Whether that's a point that's been chosen.
 export const hasChosenPoint = () => Boolean(tool && tool.waysOn && chosen && !chosen.isBend);
 export function stop() {
@@ -234,12 +236,13 @@ const handle = (point, className, title) => L.marker(toLatLng(point), {
 });
 
 // Puts a handle on each point of a line in view, and on each of its curves' bends: dragging one
-// moves it, dragging one between two points adds a point there, and right-clicking one, or
-// clicking it and then deletePoint(), takes it out. Its points snap to stations, and its ends to
-// other lines too. Smooth joins stay smooth, unless Alt is held. line is its stops: see
-// lineThrough. Calls changed(stops) after each, and crowded(whether there are too many in view for
-// handles), and chose() when a point or bend is clicked.
-export function moveLine(id, line, { changed, crowded, chose }) {
+// moves it, dragging one between two points adds a point there, and clicking one and then
+// deletePoint() takes it out. Right-clicking a bend does too, and a point chooses it and calls
+// menu(where that is on the map, in pixels). Its points snap to stations, and its ends to other
+// lines too. Smooth joins stay smooth, unless Alt is held. line is its stops: see lineThrough. Calls
+// changed(stops) after each, crowded(whether there are too many in view for handles), and chose()
+// when a point or bend is clicked.
+export function moveLine(id, line, { changed, crowded, chose, menu }) {
     endTool();
     let stops = line;
     const handles = L.layerGroup().addTo(map);
@@ -324,11 +327,15 @@ export function moveLine(id, line, { changed, crowded, chose }) {
             const isEnd = !isBend && (i === 0 || i === stops.length - 1);
             const marker = add(at, shaper, {
                 className: `${isBend ? "edit-handle-bend" : isEnd ? "edit-handle-end" : ""} ${isChosen(shaper) ? "edit-handle-chosen" : ""}`,
-                title: isBend ? "Drag to change the curve, right-click to make it straight" : "Drag to move, right-click to take out",
+                title: isBend ? "Drag to change the curve, right-click to make it straight" : "Drag to move, right-click to delete or split",
                 lines: isEnd,
             }, (to, alone) => moveShaper(stops, i, isBend, to, alone));
             marker.on("click", () => choose(i, isBend));
-            marker.on("contextmenu", () => takeOut(i, isBend));
+            marker.on("contextmenu", e => {
+                if (isBend) return takeOut(i, isBend);
+                choose(i, isBend);
+                menu(e.containerPoint);
+            });
             markers.push({ marker, i, isBend });
         }
     }
@@ -340,6 +347,7 @@ export function moveLine(id, line, { changed, crowded, chose }) {
             const at = chosen && !chosen.isBend ? [chosen.i] : [0, stops.length - 1];
             return at.map(i => ({ point: stops[i].point, ways: waysFrom(stops, i) }));
         },
+        halves: () => splitAt(stops, chosen.i),
         // The next point is then chosen, so the key that does this can be pressed again without
         // taking out the whole line.
         deletePoint() {
