@@ -8,6 +8,7 @@
 
 import { ESRI_VECTOR_URL, hideTownNames, map, mapEl } from "../common/basemap.js";
 import { gradientScale, panel, radioPicker } from "../common/panels.js";
+import { nearestOnLine } from "../editing/geometry.js";
 import { changedLines, changedOverview, changedStations, nearestOn, tracksAlong } from "../editing/project-lines.js";
 import { railwayDescriber } from "./railway-hover.js";
 import {
@@ -151,13 +152,15 @@ const loadOverview = once(() => Promise.all([
     fetchJson(dataUrl(index.overview_ids), "Railway overview's lines"),
 ]));
 
-function blocksAround(coordinates) {
+// The box some coordinates are in, and a little more: west, south, east, north.
+function boxAround(coordinates) {
     const lngs = coordinates.map(c => c[0]);
     const lats = coordinates.map(c => c[1]);
     const low = list => list.reduce((a, b) => Math.min(a, b)) - BLOCK_MARGIN_DEG;
     const high = list => list.reduce((a, b) => Math.max(a, b)) + BLOCK_MARGIN_DEG;
-    return blocksIn(low(lngs), low(lats), high(lngs), high(lats));
+    return [low(lngs), low(lats), high(lngs), high(lats)];
 }
+const blocksAround = coordinates => blocksIn(...boxAround(coordinates));
 
 // A route section's tracks, as the map has them.
 async function membersOf(section) {
@@ -298,6 +301,39 @@ export async function linesNear(place, reach) {
         .map(([id, { geometry: { coordinates } }]) => ({ id, coordinates, distance: nearestOn(place, coordinates, 0).distance }))
         .sort((a, b) => a.distance - b.distance);
     return near.filter(({ distance }) => distance <= Math.min(reach, near[0].distance + AS_NEAR_M));
+}
+// What's on a line that has to stay where it is: { fixed: where its stations and junctions are, as
+// metres along it, joins: whether each end meets another line }.
+const JUNCTION_M = 1;
+const STATION_M = 30; // how far a station open to trains can be from its line, on the map
+export async function fixedOn(id, coordinates) {
+    const [lines] = await Promise.all([loadFeatures(blank ? [] : blocksAround(coordinates)).then(withProjectLines), loadStations()]);
+    const [west, south, east, north] = boxAround(coordinates);
+    const isNear = ([lng, lat]) => lng > west && lng < east && lat > south && lat < north;
+    const fixed = [];
+    const fix = (place, reach) => {
+        const { distance, along } = isNear(place) ? nearestOnLine(place, coordinates) : { distance: Infinity };
+        if (distance <= reach) fixed.push(along);
+    };
+    const ends = [coordinates[0], coordinates[coordinates.length - 1]];
+    const joins = [false, false];
+    for (const [other, { geometry, properties }] of lines) {
+        if (other === id || geometry.type !== "LineString" || properties.sec || properties.pf || properties.st) continue;
+        const theirs = geometry.coordinates;
+        if (!theirs.some(isNear)) continue;
+        fix(theirs[0], JUNCTION_M);
+        fix(theirs[theirs.length - 1], JUNCTION_M);
+        ends.forEach((end, i) => { joins[i] ||= nearestOnLine(end, theirs).distance <= JUNCTION_M; });
+        // One of its points is one of theirs, where tracks cross on the level or a switch is.
+        const points = new Set(theirs.filter(isNear).map(String));
+        coordinates.forEach(point => { if (points.has(String(point))) fix(point, JUNCTION_M); });
+    }
+    for (const { geometry, properties } of changedPlaces ? changedPlaces.features : blank ? [] : mapStations) {
+        if (!STOPPING_PLACES.includes(properties.place)) continue;
+        fix(geometry.coordinates, properties.place === "closed" ? JUNCTION_M : STATION_M);
+    }
+    const sorted = fixed.sort((a, b) => a - b);
+    return { fixed: sorted.filter((at, i) => !i || at - sorted[i - 1] > JUNCTION_M), joins };
 }
 // The map's own feature for a track, given a place on it, or null.
 export const originalLineAt = async (id, place) => (await loadFeatures(blocksAround([place]))).get(id) || null;

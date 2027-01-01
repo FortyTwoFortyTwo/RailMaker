@@ -1,12 +1,17 @@
 // The water too wide to ignore between places: the sea, harbours and estuaries, but not
 // a river like the Thames in central London (see map_data/water.py, which works it out).
 
+import { mapEl } from "../common/basemap.js";
+import { fetchJson, once } from "../common/util.js";
 import { kmAcross } from "./places.js";
 
 let water = null; // { bits (one for each cell), width, height, left, top (in cells), size (cells across the world) }
 
-// Takes build_water's water.json. Without it, nothing is over water.
-export function setWater({ zoom, cells, x, y, width, rows }) {
+// Loads build_water's water.json. Data from before there was one works without it: then nothing is
+// over water.
+export const loadWater = once(() => fetchJson(new URL("water.json", new URL(mapEl.dataset.outputAreasUrl, location.href)), "Map water")
+    .then(setWater).catch(err => console.warn(err)));
+function setWater({ zoom, cells, x, y, width, rows }) {
     const bits = new Uint8Array(Math.ceil(width * rows.length / 8));
     rows.forEach((runs, row) => {
         let at = row * width;

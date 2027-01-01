@@ -1,7 +1,7 @@
 // Measuring on coordinates ([lng, lat]), in metres, close enough for the length of a line.
 // Nothing here needs the map.
 
-const METRES_PER_DEG = 111320;
+export const METRES_PER_DEG = 111320;
 const DECIMALS = 6; // ~10 cm
 
 const metresPerLng = lat => METRES_PER_DEG * Math.cos(lat * Math.PI / 180);
@@ -14,6 +14,12 @@ export const metres = ([ax, ay], [bx, by]) => [(bx - ax) * metresPerLng(ay), (by
 // The angle between two directions, each in metres east and north, in radians.
 export const turn = ([ax, ay], [bx, by]) => Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by));
 export const distance = (a, b) => Math.hypot(...metres(a, b));
+// How far along a line each of its points is, in metres, or as measure(a, b) says.
+export function distancesAlong(line, measure = distance) {
+    const along = [0];
+    for (let i = 1; i < line.length; i++) along.push(along[i - 1] + measure(line[i - 1], line[i]));
+    return along;
+}
 // The point this many metres east and north of another.
 export const moved = ([x, y], [east, north]) => [x + east / metresPerLng(y), y + north / METRES_PER_DEG];
 // The point a share of the way from one to another.

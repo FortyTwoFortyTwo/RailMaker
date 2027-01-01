@@ -11,6 +11,9 @@ import {
 import { differentWays, endAt, extended, goesOn, waysFrom, waysFromPlace } from "./curves.js";
 import { onBox } from "./box-select.js";
 import { justDismissed, openMenu } from "./edit-menu.js";
+import {
+    choose as chooseFit, fitHtml, found as foundFit, gradeChosen, isFitting, isFittingLine, showStray, startFitting, stopFitting,
+} from "./fit-panel.js";
 import { isOn as isProfileOn, setOn as setProfileOn, showProfile } from "./profile-panel.js";
 import * as railways from "../railways/railways.js";
 import * as shapes from "./edit-shapes.js";
@@ -157,6 +160,7 @@ function pickedHtml() {
     const there = lines.filter(([id]) => !isRemoved(id));
     const names = new Set(lines.map(([id, line]) => nowOf(id, line).properties.name || unnamed(line.type)));
     const title = names.size === 1 ? escapeHtml([...names][0]) : count(names.size, "different name");
+    if (isFitting()) return `<div class="legend-title">Fit ${title} to the terrain</div>` + fitHtml(button);
     const types = TYPES.filter(type => ofType(type).size);
     const counts = types.map(type => count(ofType(type).size, NOUNS[type])).join(" and ");
     // The fields of each type, under a heading if there are both.
@@ -174,6 +178,8 @@ function pickedHtml() {
             { title: `Carry on the way ${types[0] === "station" ? "the line here" : "this one"} is going. From its end it's made longer, and from anywhere else it's a new line` }) : "") +
         (there.some(([, { type }]) => type === "line") ? button("profile", "fa-chart-area", "Height profile",
             { style: isProfileOn() ? "secondary" : "outline-secondary", pressed: isProfileOn(), title: "Height profile: show the height of the ground along it" }) : "") +
+        (lines.length === 1 && there.length && types[0] === "line" ? button("fit", "fa-mountain", "Fit to terrain",
+            { title: "Fit to terrain: look for an easier way for it nearby, around hills and water" }) : "") +
         (there.length ? button("remove", "fa-trash", "Remove", { style: "outline-danger", title: "Remove (Del)" }) : "") +
         (lines.some(([id]) => project.changes.has(id) && !isAdded(id)) ? button("original", "fa-rotate-left", "Back to original") : "") +
         button("unpick", "fa-xmark", "Done") + `</div>`;
@@ -232,7 +238,7 @@ function html() {
 }
 
 // Redraws the panel, keeping the keyboard and the list where they were: in a moment, as a field
-// gives its value before the keyboard has moved to the next. Not while a button is held down:
+// gives its value before the keyboard has moved to the next. Not while a button or slider is held down:
 // leaving a field redraws, and the button being clicked would be lost.
 let pressed = false;
 let waiting = false;
@@ -277,14 +283,30 @@ function mark() {
 // once it isn't.
 function showHandles() {
     const [id] = picked.size === 1 ? picked.keys() : [null];
+    if (isFitting()) {
+        if (using === "move") stopTool();
+        return;
+    }
     if (using === "move" && moving !== id) stopTool();
     if (using === null && id !== null) startMoving();
 }
 function refresh() {
+    // Something else has been picked, or it's been changed.
+    const [[id, one]] = picked.size === 1 ? picked : [[null]];
+    if (isFitting() && (id === null || isRemoved(id) || !isFittingLine(id, nowOf(id, one).coordinates))) stopFitting();
     showHandles();
     render();
     mark();
-    showProfile([...ofType("line")].filter(([id]) => !isRemoved(id)).map(([id, line]) => nowOf(id, line).coordinates));
+    profilePicked();
+}
+// With the track's height too, for a line that's being fitted to the terrain, or is the project's own:
+// where the map's railways really are isn't known.
+function profilePicked() {
+    const lines = [...ofType("line")].filter(([id]) => !isRemoved(id));
+    const id = lines.length === 1 ? lines[0][0] : null;
+    if (foundFit()) return showProfile([foundFit().coordinates], { what: "along the new route", grade: gradeChosen(), id });
+    const isOwn = id !== null && Boolean((project.changes.get(id) || {}).coordinates);
+    showProfile(lines.map(([each, line]) => nowOf(each, line).coordinates), { grade: isOwn || isFitting() ? gradeChosen() : null, id });
 }
 
 // ------------------------------------------------------------- changing things
@@ -598,6 +620,8 @@ function openPointMenu(at) {
         { icon: "fa-trash", label: "Delete this point", go: ACTIONS.deleteKey },
         ...(shapes.halves() ? [{ icon: "fa-scissors", label: "Split into two lines here", go: ACTIONS.split }] : []),
         { icon: "fa-arrow-trend-up", label: "Continue the line from here", go: ACTIONS.carryOn },
+        null,
+        { icon: "fa-mountain", label: "Fit this line to the terrain", go: ACTIONS.fit },
     ]);
 }
 
@@ -631,6 +655,7 @@ async function openMenuAt(e) {
             withIt("fa-pen", `Change this ${one}`),
             withIt("fa-arrow-trend-up", "Continue the line from here", found.station.length ? () => ACTIONS.carryOn()
                 : () => carryOnFrom(shapes.placeAt(e.latlng).point, 1)),
+            ...(found.line.length === 1 ? [withIt("fa-mountain", "Fit this track to the terrain", ACTIONS.fit)] : []),
             withIt("fa-trash", `Remove this ${one}`, ACTIONS.remove),
             null,
         ]),
@@ -806,6 +831,30 @@ const ACTIONS = {
         setProfileOn(!isProfileOn());
         render();
     },
+    // Looks for an easier way for the line picked, to be used or not.
+    fit() {
+        const [[id, was]] = picked;
+        const { coordinates, properties } = nowOf(id, was);
+        startFitting({
+            id, coordinates, stops: stopsOf(id, was), mph: properties.mph, added: isAdded(id),
+            changed() {
+                render();
+                profilePicked();
+            },
+        });
+        refresh();
+    },
+    useFit() {
+        const [[id, was]] = picked;
+        if (!foundFit()) return;
+        const { stops } = foundFit();
+        stopFitting();
+        project.update(new Map(project.changes).set(id, { ...changeOf(id, was), ...shapeOf(stops) }));
+    },
+    cancelFit() {
+        stopFitting();
+        refresh();
+    },
     async route() {
         const thisPick = ++picking;
         const ids = await railways.routeOf([...ofType("line")].map(([id, { coordinates }]) => ({ id, coordinates })));
@@ -826,7 +875,7 @@ const ACTIONS = {
 
 function listen() {
     const { div } = control;
-    div.addEventListener("pointerdown", e => { pressed = Boolean(e.target.closest("button")); }, true);
+    div.addEventListener("pointerdown", e => { pressed = Boolean(e.target.closest("button, input[type=range]")); }, true);
     window.addEventListener("pointerup", released, true);
     window.addEventListener("pointercancel", released, true);
     div.addEventListener("click", e => {
@@ -836,8 +885,12 @@ function listen() {
         if (question && !["answer0", "answer1", "no", "download"].includes(target.dataset.action)) question = null;
         Promise.resolve(ACTIONS[target.dataset.action](target)).catch(failed);
     });
+    div.addEventListener("input", e => {
+        if (e.target.matches("input[type=range][data-fit]")) showStray(Number(e.target.value)); // as it's dragged
+    });
     div.addEventListener("change", e => {
-        if (e.target.dataset.prop) fieldChanged(e.target);
+        if (e.target.dataset.fit) chooseFit(e.target.dataset.fit, e.target.value);
+        else if (e.target.dataset.prop) fieldChanged(e.target);
         else if ("projectName" in e.target.dataset) project.rename(e.target.value);
     });
     map.on("click", e => {
@@ -848,11 +901,12 @@ function listen() {
     onBox(() => using === null || using === "move", (corners, e) => pickBox(corners, e).catch(failed));
     document.addEventListener("keydown", e => {
         if (!open || e.target.matches("input[type=text], input[type=number]")) return;
-        const inList = e.target.matches("select"); // which has its own use for some keys
+        const inList = e.target.matches("select, input[type=range]"); // which has its own use for some keys
         if (e.key === "Delete") {
             if (!inList && !e.repeat && !question) ACTIONS.deleteKey();
             return;
         }
+        if (isFitting() && e.key === "Escape") return ACTIONS.cancelFit();
         if (using === "move" && ["Escape", "Enter"].includes(e.key)) {
             if (e.key === "Escape" && !inList) ACTIONS.unpick(); // there's nothing to finish
             return;

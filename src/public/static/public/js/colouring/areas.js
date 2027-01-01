@@ -11,7 +11,7 @@ import { gradientScale, info } from "../common/panels.js";
 import { placeAt, placeAtGrid } from "./places.js";
 import { RAILWAYS_ATTRIBUTION } from "../railways/railways.js";
 import { escapeHtml, fetchJson, fmt, fmtTenths, glZoom, loadSetting, once, saveSetting } from "../common/util.js";
-import { inWater, setWater } from "./water.js";
+import { inWater, loadWater } from "./water.js";
 
 const OUTPUT_AREAS_URL = new URL(mapEl.dataset.outputAreasUrl, location.href);
 
@@ -91,10 +91,8 @@ let areasLayer = null; // the MapLibre layer, made when first shown
 const loadAreas = once(() => Promise.all([
     fetchJson(OUTPUT_AREAS_URL, "Map areas"),
     fetchJson(new URL("zones.json", OUTPUT_AREAS_URL), "Map zones"),
-    // Data from before there was one works without it, measuring over water.
-    fetchJson(new URL("water.json", OUTPUT_AREAS_URL), "Map water").catch(err => console.warn(err)),
-]).then(([manifest, zones, water]) => {
-    if (water) setWater(water);
+    loadWater(),
+]).then(([manifest, zones]) => {
     const tiles = Object.fromEntries(Object.entries(manifest.tiles).map(([layer, list]) => [layer, new Set(list)]));
     areas = { ...manifest, tiles, zones };
     data.zones = zones;

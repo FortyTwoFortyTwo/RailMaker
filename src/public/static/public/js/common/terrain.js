@@ -20,9 +20,14 @@ const loadHeights = (x, y, z) => cachedLoad(cache, `${z}/${x}/${y}`, async () =>
     return Float32Array.from({ length: TILE * TILE }, (_, p) => heightOf(rgba, p * 4));
 });
 
+// Still water is drawn flat, and land never quite is, even in the Fens: if it's all this near the
+// same height, this far each way, it's a lake.
+const FLAT_M = 0.05;
+const FLAT_FOR_M = 45;
+
 // Resolves with the heights in metres of places ([lng, lat]) that are about spacing metres apart,
-// in only as much detail as that needs.
-export async function heightsAt(places, spacing) {
+// in only as much detail as that needs, and whether each is in a lake: { heights, isLake }.
+export async function groundAt(places, spacing) {
     const across = METRES_PER_PIXEL * Math.cos(places[0][1] * Math.PI / 180);
     const z = Math.min(Math.max(Math.ceil(Math.log2(across / spacing)), 0), PROFILE_MAX_ZOOM);
     const size = TILE * 2 ** z;
@@ -37,9 +42,20 @@ export async function heightsAt(places, spacing) {
     for (const [x, y] of pixels.flatMap(corners)) tiles.set(tileOf(x, y), null);
     await Promise.all([...tiles.keys()].map(async key => tiles.set(key, await loadHeights(...key.split(",").map(Number), z))));
     const at = ([x, y]) => tiles.get(tileOf(x, y))[(y % TILE) * TILE + x % TILE];
-    return pixels.map(pixel => {
+    const reach = Math.max(Math.round(FLAT_FOR_M / (across / 2 ** z)), 1);
+    const isFlat = ([x, y]) => {
+        const tile = tiles.get(tileOf(x, y));
+        const [px, py] = [x % TILE, y % TILE];
+        const height = tile[py * TILE + px];
+        const isSame = (dx, dy) => Math.abs(tile[Math.min(Math.max(py + dy, 0), TILE - 1) * TILE
+            + Math.min(Math.max(px + dx, 0), TILE - 1)] - height) < FLAT_M;
+        return isSame(reach, 0) && isSame(-reach, 0) && isSame(0, reach) && isSame(0, -reach) && isSame(1, 1) && isSame(-1, -1);
+    };
+    const isLake = pixels.map(pixel => isFlat(pixel.map(Math.round)));
+    const heights = pixels.map(pixel => {
         const [a, b, c, d] = corners(pixel).map(at);
         const [fx, fy] = pixel.map(v => v - Math.floor(v));
         return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
     });
+    return { heights, isLake };
 }

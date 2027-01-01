@@ -1,7 +1,7 @@
 // What the height profile of some lines is worked out from: the way along them, places spaced
 // along it, and how steep the ground is. Nothing here needs the map.
 
-import { between, distance, metres, round, turn } from "./geometry.js";
+import { between, distance, distancesAlong, metres, round, turn } from "./geometry.js";
 
 const MAX_POINTS = 20000;     // more than this in the lines picked would be slow
 const MAX_SEARCHES = 40;      // and so would looking from every end of a big station's tracks
@@ -107,13 +107,12 @@ export function fromWest(way) {
 }
 
 // Places evenly spaced along a line, with both its ends: { places, spacing (metres), length }.
-// Null if it has no length.
-export function placesAlong(line) {
-    const along = [0];
-    for (let i = 1; i < line.length; i++) along.push(along[i - 1] + distance(line[i - 1], line[i]));
+// Null if it has no length. They're at least so many metres apart.
+export function placesAlong(line, least = MIN_SPACING_M) {
+    const along = distancesAlong(line);
     const length = along[along.length - 1];
     if (!length) return null;
-    const steps = Math.ceil(length / Math.max(MIN_SPACING_M, length / MAX_PLACES));
+    const steps = Math.ceil(length / Math.max(least, length / MAX_PLACES));
     const spacing = length / steps;
     const places = [];
     for (let k = 0, i = 1; k <= steps; k++) {
@@ -123,6 +122,13 @@ export function placesAlong(line) {
     }
     return { places, spacing, length };
 }
+
+// Some values evenly spaced along a line as so many, as evenly spaced, with the same ends.
+export const resampled = (values, count) => Array.from({ length: count }, (_, k) => {
+    const at = k * (values.length - 1) / (count - 1);
+    const i = Math.min(Math.floor(at), values.length - 2);
+    return values[i] + (values[i + 1] - values[i]) * (at - i);
+});
 
 // How steep the ground is at each of some places, given their heights: { gradients (metres up per
 // metre along), over (the metres each is measured over) }. Null if they don't go far enough.
