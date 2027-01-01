@@ -4,6 +4,7 @@ import { GRADIENT_STORAGE_KEY, areasColouring, gradientName, setGradient, update
 import { map, showRoads } from "./basemap.js";
 import { COLOUR_MAPS } from "./colour-maps.js";
 import { elevationColouring } from "./elevation.js";
+import { keepLink, readLink } from "./link.js";
 import { info, legend, radioPicker } from "./panels.js";
 import * as railways from "./railways.js";
 import { loadSetting, saveSetting } from "./util.js";
@@ -14,10 +15,7 @@ const STORAGE_KEY = "railmaker.mapColouring";
 const TYPES = { areas: areasColouring, elevation: elevationColouring };
 const page = {
     shown: () => current,
-    changed() {
-        history.replaceState(null, "", modeHash()); // a link's option may not exist
-        renderLegend();
-    },
+    changed: renderLegend,
 };
 
 // Each colouring: its key (in links) and label (in the picker), how to show() and hide() it, and
@@ -34,7 +32,10 @@ function renderLegend() {
 }
 
 const modePicker = radioPicker("Colour map by", "colouring",
-    Object.fromEntries(COLOURINGS.map(({ key, label }) => [key, label])), key => setMode(key));
+    Object.fromEntries(COLOURINGS.map(({ key, label }) => [key, label])), key => {
+        setMode(key);
+        linkChanged("colouring");
+    });
 // A colouring's options are chosen under it, while it's on.
 for (const { key, select, setOption } of COLOURINGS) {
     if (!select) continue;
@@ -43,6 +44,7 @@ for (const { key, select, setOption } of COLOURINGS) {
         e.stopPropagation(); // not a choice of colouring
         setOption(select.value);
         setMode(key);
+        linkChanged("colouring");
     });
 }
 // How distance from a station is coloured is chosen in the areas' legend.
@@ -53,6 +55,7 @@ legend.div.addEventListener("change", e => {
     setGradient(e.target.value);
     saveSetting(GRADIENT_STORAGE_KEY, gradientName);
     setMode(current.key);
+    linkChanged("distance");
     legend.div.querySelector(".gradient-select").focus(); // the legend was redrawn
 });
 railways.addControl();
@@ -67,14 +70,45 @@ railways.onStationsChanged(() => {
     }, 100);
 });
 
-// The #part of the URL: the colouring, and its option if not the usual, e.g. #jobs-shopping.
-function modeHash() {
-    if (current === NONE) return location.pathname + location.search;
-    const option = current.linkOption && current.linkOption();
-    return `#${current.key}${option ? `-${option}` : ""}`;
+// The middle of the map and its zoom, for a link (see link.js), and moving there from one.
+function viewPart() {
+    const { lat, lng } = map.getCenter();
+    return [map.getZoom(), lat.toFixed(5), lng.toFixed(5)].join("/");
+}
+let followingView = false; // moved by a link, not the user
+function goToView(view) {
+    const [zoom, lat, lng] = view.split("/").map(parseFloat);
+    if (![zoom, lat, lng].every(Number.isFinite) || view === viewPart()) return;
+    followingView = true;
+    map.setView([lat, lng], zoom, { reset: true }); // straight there, exactly
+    followingView = false;
 }
 
-// Shows a colouring by its key, or the #part of a URL.
+// The page as it is now, for its link: each thing that can be in one, and its parts.
+const LINK_PARTS = {
+    colouring() {
+        const option = current.linkOption && current.linkOption();
+        return [["colouring", option ? `${current.key}-${option}` : current.key]];
+    },
+    distance: () => current.usesAreas ? [["distance", gradientName]] : [],
+    map: () => [["map", viewPart()]],
+    railways: railways.linkParts,
+};
+// Shows what the page's link says, leaving the rest as it is; choice is the colouring if the
+// link has none.
+function followLink(choice) {
+    const parts = readLink();
+    if (parts.has("map")) goToView(parts.get("map"));
+    if (parts.has("distance")) {
+        setGradient(parts.get("distance"));
+        saveSetting(GRADIENT_STORAGE_KEY, gradientName);
+    }
+    railways.followLink(parts);
+    setMode(parts.get("colouring") || choice);
+}
+const linkChanged = keepLink(LINK_PARTS, () => followLink(location.hash ? current.key : "none"));
+
+// Shows a colouring by its key, or with its option as in a link, e.g. jobs-shopping.
 function setMode(choice) {
     const [key, option] = choice.split("-");
     current.hide();
@@ -82,7 +116,6 @@ function setMode(choice) {
     current = COLOURINGS.find(c => c.key === key) || NONE;
     saveSetting(STORAGE_KEY, current.key);
     if (option && current.setOption) current.setOption(option);
-    history.replaceState(null, "", modeHash());
     for (const c of COLOURINGS) if (c.select) c.select.style.display = c === current ? "" : "none";
     document.getElementById(`map-colouring-${current.key}`).checked = true;
 
@@ -100,11 +133,14 @@ map.on("mousemove", e => {
 });
 
 map.on("zoomend", renderLegend);
-
-// Follow edits to the #mode part of the URL (e.g. a pasted link while the page is open).
-window.addEventListener("hashchange", () => {
-    if (location.hash !== (current === NONE ? "" : modeHash())) setMode(location.hash.slice(1) || "none");
+// Moving or zooming the map. Resizing the window ends a move too, but doesn't start one.
+let moving = false;
+map.on("movestart", () => { moving = !followingView; });
+map.on("moveend", () => {
+    if (moving) linkChanged("map");
+    moving = false;
 });
+railways.onChanged(() => linkChanged("railways"));
 
-// A link like /#density, /#jobs-shopping or /#elevation wins over the remembered choice.
-setMode(location.hash.slice(1) || loadSetting(STORAGE_KEY) || "none");
+// A link like /#colouring=density or /#colouring=jobs-shopping wins over the remembered choices.
+followLink(loadSetting(STORAGE_KEY) || "none");

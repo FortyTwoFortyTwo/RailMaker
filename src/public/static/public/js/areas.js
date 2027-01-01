@@ -257,7 +257,7 @@ function codeInfo({ layer, i, properties }) {
 }
 
 // A colouring of the areas, from its entry in colour_maps.json. page has the colouring
-// shown (shown()), and changed(), for when its legend and link need bringing up to date.
+// shown (shown()), and changed(), for when its legend needs bringing up to date.
 export function areasColouring(c, page) {
     const { hover = {}, options } = c;
     const sources = (c.data || []).map(name => SOURCES[name]);
@@ -349,8 +349,8 @@ export function areasColouring(c, page) {
         usesAreas: true,
         select,
         setOption: options && setOption,
-        // The option for a link, if it's not the usual one.
-        linkOption: () => options && option !== options.default ? option : null,
+        // The option for a link. Always given: whoever opens it may have another remembered.
+        linkOption: () => option,
         show() {
             Promise.all([areasMap(), load(), updateDistances()])
                 .then(([gl]) => {

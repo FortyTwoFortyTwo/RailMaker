@@ -185,7 +185,8 @@ function apply() {
 // the user hasn't changed has index.json's defaults. A hard refresh starts afresh:
 // the server marks the page when the browser bypassed its cache.
 let filters = {};
-if ("resetFilters" in mapEl.dataset) saveSetting(RAILWAYS_FILTER_STORAGE_KEY, "{}");
+let resetting = "resetFilters" in mapEl.dataset;
+if (resetting) saveSetting(RAILWAYS_FILTER_STORAGE_KEY, "{}");
 try { filters = JSON.parse(loadSetting(RAILWAYS_FILTER_STORAGE_KEY)) || {}; } catch (e) { /* none saved */ }
 const statesOf = name => {
     const f = filters[name];
@@ -200,6 +201,7 @@ const hiddenPlaces = () => {
 // Saves the filters and shows them on the map and legend.
 function filtersChanged() {
     saveSetting(RAILWAYS_FILTER_STORAGE_KEY, JSON.stringify(filters));
+    changed();
     styleReady.then(applyFilter);
     lineInfo.hide();
     renderRailwayLegend();
@@ -293,6 +295,85 @@ let stationsChanged = () => {};
 // Calls back whenever the filters may have changed which stations are shown.
 export function onStationsChanged(callback) {
     stationsChanged = callback;
+}
+
+let changed = () => {};
+// Calls back whenever the user changes the colouring or filters, for the page's link.
+export function onChanged(callback) {
+    changed = callback;
+}
+
+// ---------------------------------------------------------- the page's link
+// The link's parts (see link.js) for the railways are railways=colouring (or off), then for
+// each colouring whose filters aren't its defaults, and the places:
+//   only.name=key,key   the rows shown alone
+//   hide.name=key,key   the rows hidden
+//   range.name=from,to  the range, either left empty for no limit
+//   show.name=all       none of those, where the defaults have some
+// With railways given, filters that aren't are the defaults, not those remembered.
+const MISSING_KEY = "-"; // stands for the key of the row for lines without a value, ""
+let linked = null; // the last link's parts for the railways, for once the index has loaded
+
+// A colouring's parts for its rows' states.
+function filterParts(c, states) {
+    const parts = [];
+    for (const state of ["only", "hide"]) {
+        const keys = c.rows.map(r => r.key).filter(key => states[key] === state);
+        if (keys.length) parts.push([`${state}.${c.prop}`, keys.map(key => key || MISSING_KEY).join(",")]);
+    }
+    const range = railwayRange(c, states);
+    if (range) parts.push([`range.${c.prop}`, range.map(v => v === null ? "" : v).join(",")]);
+    return parts;
+}
+export function linkParts() {
+    if (!describer) return linked ? [...linked] : []; // not loaded yet: as they came
+    const parts = [["railways", colouring]];
+    for (const [name, c] of Object.entries(colourings)) {
+        const now = filterParts(c, statesOf(name));
+        const usual = filterParts(c, c.defaults);
+        if (JSON.stringify(now) === JSON.stringify(usual)) continue;
+        parts.push(...(now.length ? now : [[`show.${name}`, "all"]]));
+    }
+    const places = hiddenPlaces();
+    if (places.length) parts.push([`hide.${PLACES_KEY}`, places.join(",")]);
+    return parts;
+}
+
+const FILTER_PART = /^(only|hide|range|show)\.(\w+)$/;
+// The filters a link's parts give, as in filters above.
+function filtersFrom(parts) {
+    const found = {};
+    for (const [part, value] of parts) {
+        const [, kind, name] = part.match(FILTER_PART) || [];
+        if (!kind) continue;
+        const states = found[name] = found[name] || {};
+        const items = value.split(",");
+        if (kind === "range") {
+            const ends = items.map(v => v !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
+            if (ends.length === 2) states.range = ends;
+        } else if (kind !== "show") {
+            for (const key of items) states[key === MISSING_KEY ? "" : key] = kind;
+        }
+    }
+    return found;
+}
+// Shows what a link says of the railways, if it does: once the index has loaded, if it hasn't.
+// A hard refresh keeps the link's colouring, but takes its filters out.
+export function followLink(parts) {
+    const reset = resetting;
+    resetting = false; // only for the link the page was opened with
+    if (!parts.has("railways")) return;
+    linked = new Map([...parts].filter(([part]) => part === "railways" || FILTER_PART.test(part)));
+    if (reset && linked.size > 1) {
+        linked = new Map([["railways", parts.get("railways")]]);
+        changed();
+    }
+    filters = filtersFrom(linked);
+    saveSetting(RAILWAYS_FILTER_STORAGE_KEY, JSON.stringify(filters));
+    if (!describer) return; // addControl shows it
+    set(linked.get("railways"));
+    markFilteredInPicker();
+    stationsChanged(); // even with the railways off
 }
 
 // The other colourings with rows or a range filtered, whose filters apply here too.
@@ -585,8 +666,11 @@ function addControl() {
     loadIndex().then(() => {
         const options = { off: "Off" };
         for (const [name, c] of Object.entries(colourings)) options[name] = c.label;
-        radioPicker("Railways", "railways", options, set);
-        set(loadSetting(RAILWAYS_STORAGE_KEY));
+        radioPicker("Railways", "railways", options, name => {
+            set(name);
+            changed();
+        });
+        set(linked ? linked.get("railways") : loadSetting(RAILWAYS_STORAGE_KEY));
         markFilteredInPicker();
     }).catch(err => {
         console.error(err);
