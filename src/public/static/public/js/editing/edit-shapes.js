@@ -7,12 +7,13 @@ import { snap, snapToStation } from "../railways/railways.js";
 import { isAt, round } from "./geometry.js";
 import { movedWith } from "./project.js";
 import {
-    comingFrom, curveTo, lineThrough, middleOf, moveShaper, shapersOf, splitAt, straightOn, wayTo, waysFrom,
+    comingFrom, curveTo, isLoop, lineThrough, middleOf, moveInLoop, shapersOf, splitAt, straightOn, wayTo, waysFrom,
     withMiddle, withoutStop,
 } from "./curves.js";
 
 const SAME_PLACE_PX = 4;       // a double-click's second click, which isn't another point
 const STRAIGHT_ON_PX = 10;     // how near straight on from a curve a straight is taken to be exactly that
+export const CLOSE_PX = 12;    // how near one end of a line the other snaps to it, making a loop
 const MAX_HANDLES = 300;       // points that can be dragged at once: any more would be slow
 const MIDPOINT_MIN_PX = 36;    // stretches shorter than this on screen have no point to add
 const STYLE = { color: "#00b7ff", weight: 4, smoothFactor: 0, interactive: false }; // curves as they are, not simplified
@@ -66,6 +67,13 @@ export function placeAt(latlng, { event, except, lines = true, stations = false 
     const found = lines && !free ? snap(latlng, except) : null;
     return found ? { point: round(found.point), line: found.line, snapped: true }
         : { point: toPoint(latlng), line: null, snapped: false };
+}
+
+// The same for one end of a line, which snaps to the other end before anything else.
+function endPlaceAt(latlng, otherEnd, options) {
+    const isFree = options.event && options.event.altKey;
+    const isNear = !isFree && map.latLngToContainerPoint(toLatLng(otherEnd)).distanceTo(map.latLngToContainerPoint(latlng)) <= CLOSE_PX;
+    return isNear ? { point: otherEnd, line: null, snapped: true } : placeAt(latlng, options);
 }
 
 // A ring where a click or drag will snap to.
@@ -139,7 +147,10 @@ export function drawLine({ start, starts = [], changed, done }) {
         const event = e.originalEvent;
         const now = expects();
         if (now === "start" && starts.length) return { point: nearestStart(e.latlng), line: null, snapped: true };
-        const place = placeAt(e.latlng, { event, lines: now !== "bend", stations: now !== "bend" });
+        const options = { event, lines: now !== "bend", stations: now !== "bend" };
+        // Once it's been somewhere else, it can come back to where it started.
+        const place = now !== "bend" && stops.length > 1 ? endPlaceAt(e.latlng, stops[0].point, options)
+            : placeAt(e.latlng, options);
         const smooth = now === "bend" || (now === "point" && (stops[stops.length - 1].bend || stops.length === 1));
         const before = smooth ? from(toPoint(e.latlng)) : null;
         if (!before || place.snapped || (event && event.altKey)) return place;
@@ -283,7 +294,10 @@ export function moveLine(id, line, { changed, crowded, chose, menu }) {
             mapEl.classList.add("edit-dragging");
         });
         marker.on("drag", e => {
-            const place = placeAt(marker.getLatLng(), { event: e.originalEvent, except: [id], lines, stations: !isBend });
+            const options = { event: e.originalEvent, except: [id], lines, stations: !isBend };
+            const canClose = lines && stops.length > 2 && !isLoop(stops);
+            const place = canClose ? endPlaceAt(marker.getLatLng(), stops[i === 0 ? stops.length - 1 : 0].point, options)
+                : placeAt(marker.getLatLng(), options);
             last = movedTo(place.point, Boolean(e.originalEvent && e.originalEvent.altKey));
             ring.show(place);
             preview.setLatLngs(lineThrough(last).map(toLatLng));
@@ -320,16 +334,16 @@ export function moveLine(id, line, { changed, crowded, chose, menu }) {
             const middle = middleOf(stops, i);
             if (a.distanceTo(b) < MIDPOINT_MIN_PX || !view.contains(toLatLng(middle))) continue;
             add(middle, { i, isBend: false }, { className: "edit-handle-new", title: "Drag to add a point" },
-                (to, alone) => moveShaper(withMiddle(stops, i), i, false, to, alone));
+                (to, alone) => moveInLoop(withMiddle(stops, i), i, false, to, alone));
         }
         for (const shaper of inView) {
             const { i, isBend, at } = shaper;
             const isEnd = !isBend && (i === 0 || i === stops.length - 1);
             const marker = add(at, shaper, {
                 className: `${isBend ? "edit-handle-bend" : isEnd ? "edit-handle-end" : ""} ${isChosen(shaper) ? "edit-handle-chosen" : ""}`,
-                title: isBend ? "Drag to change the curve, right-click to make it straight" : "Drag to move, right-click to delete or split",
+                title: isBend ? "Drag to change the curve, right-click to make it straight" : "Drag to move, right-click to delete, split and more",
                 lines: isEnd,
-            }, (to, alone) => moveShaper(stops, i, isBend, to, alone));
+            }, (to, alone) => moveInLoop(stops, i, isBend, to, alone));
             marker.on("click", () => choose(i, isBend));
             marker.on("contextmenu", e => {
                 if (isBend) return takeOut(i, isBend);

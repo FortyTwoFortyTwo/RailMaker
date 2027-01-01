@@ -303,7 +303,8 @@ export async function linesNear(place, reach) {
     return near.filter(({ distance }) => distance <= Math.min(reach, near[0].distance + AS_NEAR_M));
 }
 // What's on a line that has to stay where it is: { fixed: where its stations and junctions are, as
-// metres along it, joins: whether each end meets another line }.
+// metres along it, stations: which of those are just stations, joins: whether each end meets
+// another line }.
 const JUNCTION_M = 1;
 const STATION_M = 30; // how far a station open to trains can be from its line, on the map
 export async function fixedOn(id, coordinates) {
@@ -328,12 +329,15 @@ export async function fixedOn(id, coordinates) {
         const points = new Set(theirs.filter(isNear).map(String));
         coordinates.forEach(point => { if (points.has(String(point))) fix(point, JUNCTION_M); });
     }
+    const junctions = [...fixed];
     for (const { geometry, properties } of changedPlaces ? changedPlaces.features : blank ? [] : mapStations) {
         if (!STOPPING_PLACES.includes(properties.place)) continue;
         fix(geometry.coordinates, properties.place === "closed" ? JUNCTION_M : STATION_M);
     }
     const sorted = fixed.sort((a, b) => a - b);
-    return { fixed: sorted.filter((at, i) => !i || at - sorted[i - 1] > JUNCTION_M), joins };
+    const apart = sorted.filter((at, i) => !i || at - sorted[i - 1] > JUNCTION_M);
+    const stations = apart.filter(at => !junctions.some(other => Math.abs(other - at) <= JUNCTION_M));
+    return { fixed: apart, stations, joins };
 }
 // The map's own feature for a track, given a place on it, or null.
 export const originalLineAt = async (id, place) => (await loadFeatures(blocksAround([place]))).get(id) || null;

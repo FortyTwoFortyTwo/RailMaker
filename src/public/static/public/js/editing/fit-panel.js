@@ -64,8 +64,10 @@ async function look() {
     one.changed();
     let worked = performance.now();
     const pause = async () => {
-        if (performance.now() - worked > PAUSE_MS) await new Promise(resolve => setTimeout(resolve));
-        worked = performance.now();
+        if (performance.now() - worked > PAUSE_MS) {
+            await new Promise(resolve => setTimeout(resolve));
+            worked = performance.now();
+        }
         if (fitting !== one) throw new Error("No longer wanted");
     };
     try {

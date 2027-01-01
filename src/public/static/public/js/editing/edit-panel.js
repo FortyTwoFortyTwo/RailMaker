@@ -8,7 +8,11 @@ import {
     linesAt, movedWith, newId, newStation, propertiesNow, propertiesOfPart, readProject,
     shapeOf, stopsNow, withProperty, withShapes,
 } from "./project.js";
-import { differentWays, endAt, extended, goesOn, waysFrom, waysFromPlace } from "./curves.js";
+import {
+    cornerAngle, differentWays, endAt, extended, goesOn, isCorner, joinedSmoothly, lineThrough, loopedSmoothly, moveShaper,
+    reversed, waysFrom, waysFromPlace,
+} from "./curves.js";
+import { distance, distancesAlong, isAt } from "./geometry.js";
 import { onBox } from "./box-select.js";
 import { justDismissed, openMenu } from "./edit-menu.js";
 import {
@@ -139,7 +143,7 @@ function movingHint(there) {
     if (there[0][1].type === "station") return "Drag the station to move it, with any lines you've snapped to it. It snaps to a line nearby, unless you hold Alt.";
     if (crowded) return "Zoom in to see this line's points.";
     const { stops } = project.changes.get(there[0][0]) || {};
-    return "Drag a point to move it, or a faint one to add a point. Right-click a point to delete it or split the line there, " +
+    return "Drag a point to move it, or a faint one to add a point. Right-click a point to delete it, split the line or join the curves smoothly there, " +
         "or click it (it turns orange) and press Del. Points snap to stations, and the ends to other lines too, unless you hold Alt." + (!stops ? "" :
         " Drag a square to change a curve, or right-click it to make that stretch straight. Other squares move if " +
         "they need to, to keep curves smoothly joined, unless you hold Alt.");
@@ -401,7 +405,7 @@ function startMoving() {
             render();
         },
         chose: render,
-        menu: openPointMenu,
+        menu: at => openPointMenu(at).catch(failed),
     });
 }
 function stopTool() {
@@ -444,6 +448,103 @@ async function addOnto(stops, way, preferred) {
         return;
     }
     add("line", { ...NEW_LINE }, shapeOf(stops));
+}
+
+// --------------------------------------------------- joining curves smoothly
+const CORNER_PX = 12;         // how near a corner a right-click has to be to be for that
+const MOST_OF_LOOP = 0.1;     // the most of a line's length its ends can be apart and be meant as a loop
+const SMOOTH_ITEM = { icon: "fa-bezier-curve", label: "Join the curves smoothly here" };
+
+// The corner where two lines meet, or at a point of one: { sides, way, isLoop, isOnItself }, or null if
+// there isn't one. sides is what can change, each { id, was, stops, i (which of its stops it is),
+// isAfter (whether it's the part of the line after that) }. There are two, or one if it's where a line
+// makes a loop (isLoop), or meets one partway along, which goes on that way (isOnItself if that's the
+// same line). With an id, it has to be of that line.
+async function cornerAt(place, only = null) {
+    const lines = [];
+    for (const { id } of await railways.linesNear(place, 1)) {
+        // What's drawn can be only part of it.
+        const was = asItWas(id, "line", project.changes.has(id) ? null : await railways.originalLineAt(id, place));
+        if (!was) continue;
+        const stops = stopsOf(id, was);
+        // It can be there more than once, as with a loop.
+        const there = stops.flatMap(({ point }, i) => isAt(point, place) ? [i] : []);
+        for (const i of there.length ? there : [-1]) lines.push({ id, was, stops, i });
+    }
+    if (lines.length === 1 && lines[0].i >= 0) {
+        const [{ stops, ...line }] = lines;
+        const last = stops.length - 1;
+        if ([0, last].includes(line.i) && nearlyMeets(stops)) {
+            return { sides: [{ ...line, stops: moveShaper(stops, last, false, stops[0].point) }], isLoop: true };
+        }
+    }
+    const isEnd = ({ stops, i }) => i === 0 || i === stops.length - 1;
+    const sideOf = line => ({ ...line, isAfter: line.i === 0 });
+    for (const line of lines.filter(({ id, i }) => i >= 0 && (only === null || id === only))) {
+        const ways = waysFrom(line.stops, line.i);
+        if (!isEnd(line)) {
+            if (ways.length < 2 || !isCorner(cornerAngle(place, ...ways))) continue;
+            return { sides: [{ ...line, isAfter: false }, { ...line, isAfter: true }] };
+        }
+        if (!ways.length) continue;
+        // The straightest way on from its end. If that's straight already, there's no corner.
+        const [on] = lines.filter(other => other !== line)
+            .flatMap(other => (other.i >= 0 ? waysFrom(other.stops, other.i) : waysFromPlace(other.stops, place))
+                .map(way => ({ other, way, angle: cornerAngle(place, ways[0], way) })))
+            .sort((a, b) => a.angle - b.angle);
+        if (!on || !isCorner(on.angle)) continue;
+        const isOnItself = on.other.id === line.id;
+        if (isOnItself && isEnd(on.other)) return { sides: [sideOf(line)], isLoop: true };
+        const meetsEnd = on.other.i >= 0 && isEnd(on.other);
+        return { sides: [line, ...(meetsEnd ? [on.other] : [])].map(sideOf), way: on.way, isOnItself };
+    }
+    return null;
+}
+// Whether a line's ends look like they meet, but don't: the end should be where it starts.
+function nearlyMeets(stops) {
+    const coordinates = lineThrough(stops);
+    const [start, end] = [coordinates[0], coordinates[coordinates.length - 1]];
+    const [a, b] = [start, end].map(([lng, lat]) => map.latLngToContainerPoint([lat, lng]));
+    return stops.length > 2 && a.distanceTo(b) <= shapes.CLOSE_PX
+        && distance(start, end) <= MOST_OF_LOOP * distancesAlong(coordinates).pop();
+}
+// The same as cornerAt for the point of a line nearest a right-click, if it's near one.
+async function cornerNear({ latlng, containerPoint }) {
+    const place = [latlng.lng, latlng.lat];
+    const reach = map.distance(latlng, map.containerPointToLatLng(containerPoint.add([CORNER_PX, 0])));
+    const [nearest] = (await railways.linesNear(place, reach)).flatMap(line => stopsOf(line.id, line))
+        .map(({ point }) => ({ point, away: distance(point, place) }))
+        .filter(({ away }) => away <= reach).sort((a, b) => a.away - b.away);
+    return nearest ? cornerAt(nearest.point) : null;
+}
+// The menu still has everything else if the lines there can't be loaded.
+const noCorner = err => {
+    console.error(err);
+    return null;
+};
+// Has the curves there go smoothly into each other.
+function joinSmoothly({ sides, way, isLoop, isOnItself }) {
+    const [first, second] = sides;
+    const [one, other = null] = sides.map(({ stops, i, isAfter }) => isAfter ? reversed(stops.slice(i)) : stops.slice(0, i + 1));
+    const looped = isLoop ? loopedSmoothly(first.stops) : null;
+    const joined = isLoop ? null : joinedSmoothly(one, other, second ? undefined : way);
+    // Changing the end of a line that meets itself can have changed the way it goes past there.
+    const isOff = Boolean(joined && isOnItself) &&
+        !goesOn(joined[0].slice(0, -1), joined[0][joined[0].length - 1].point, waysFrom(joined[0], joined[0].length - 1)[0]);
+    if ((!looped && !joined) || isOff) {
+        message = isLoop && first.stops.length < 4 ? "A loop needs at least three curves to have no corners. Drag a faint point to add one, then try again."
+            : "These can't meet smoothly with their points where they are. Try moving the points next to this one.";
+        return render();
+    }
+    picking++;
+    const changes = new Map(project.changes);
+    const change = ({ id, was }, stops) => changes.set(id, { ...changeOf(id, was), ...shapeOf(stops) });
+    if (isLoop) change(first, looped);
+    else if (second && first.id === second.id) change(first, [...joined[0], ...reversed(joined[1]).slice(1)]);
+    else sides.forEach((side, k) => change(side, side.isAfter ? reversed(joined[k]) : joined[k]));
+    if (!sides.some(({ id }) => picked.has(id))) picked = new Map(sides.map(({ id, was }) => [id, was]));
+    message = "";
+    project.update(changes);
 }
 
 // The ends of several lines picked, such as a route section's tracks, except where two of them
@@ -615,8 +716,14 @@ function mapClicked(e) {
 }
 
 // The menu for a point of the line picked, which has just been chosen.
-function openPointMenu(at) {
+async function openPointMenu(at) {
+    const [id] = picked.keys();
+    const [{ point }] = shapes.waysOn();
+    const thisPick = ++picking;
+    const corner = await cornerAt(point, id).catch(noCorner);
+    if (thisPick !== picking) return;
     openMenu(at, [
+        ...(corner ? [{ ...SMOOTH_ITEM, go: () => joinSmoothly(corner) }] : []),
         { icon: "fa-trash", label: "Delete this point", go: ACTIONS.deleteKey },
         ...(shapes.halves() ? [{ icon: "fa-scissors", label: "Split into two lines here", go: ACTIONS.split }] : []),
         { icon: "fa-arrow-trend-up", label: "Continue the line from here", go: ACTIONS.carryOn },
@@ -640,6 +747,7 @@ async function openMenuAt(e) {
     }
     const thisPick = ++picking;
     const found = await whatIsAt(e);
+    const corner = hasAny(found) && map.getZoom() >= index.detail_min_zoom ? await cornerNear(e).catch(noCorner) : null;
     if (thisPick !== picking) return;
     const opened = go => () => {
         if (!open) ACTIONS.toggle();
@@ -655,6 +763,7 @@ async function openMenuAt(e) {
             withIt("fa-pen", `Change this ${one}`),
             withIt("fa-arrow-trend-up", "Continue the line from here", found.station.length ? () => ACTIONS.carryOn()
                 : () => carryOnFrom(shapes.placeAt(e.latlng).point, 1)),
+            ...(corner ? [{ ...SMOOTH_ITEM, go: opened(() => joinSmoothly(corner)) }] : []),
             ...(found.line.length === 1 ? [withIt("fa-mountain", "Fit this track to the terrain", ACTIONS.fit)] : []),
             withIt("fa-trash", `Remove this ${one}`, ACTIONS.remove),
             null,

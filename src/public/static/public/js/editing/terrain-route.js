@@ -7,7 +7,7 @@
 // way through it for a track at some height. Then the best height for a track along that way,
 // then the best way for that height, and so on until it gets no better.
 
-import { lineThrough } from "./curves.js";
+import { isCorner, isLoop, isSmoothAngle, lineThrough, loopAngle } from "./curves.js";
 import { METRES_PER_DEG, distancesAlong, metres, nearestOnLine, round } from "./geometry.js";
 import { placesAlong } from "./profile.js";
 
@@ -38,9 +38,12 @@ const MAX_STEP_M = 150;     // along the line
 const BENDS = 3;            // how many directions it can turn by at once, each way
 const MAX_TRIES = 8;
 const NEARER = [0.25, 0.5, 1]; // the shares of how far it can go that are tried in turn
+const ASTRAY_RAD = 0.35;     // how far off the way they have to go its ends can start, before easing into it
 const EASE_STEPS = 8;
 const SHORTEST = 0.6;       // how short a step can be inside a bend, for there to be room to turn
 const MIN_STEPS = 4;        // a stretch shorter than this stays as it is
+const NUDGE_STEPS = 4;      // how near a station what's moved for it to go exactly through is
+const NUDGES = 20;          // each leaves it nearer
 const ASSESS_M = 50;
 const MERGE_TURN_RAD = 0.6; // the most one curve turns, for it to be nearly part of a circle
 const MERGE_OFF_M = 3;      // how far curves can be from the way found, to be fewer
@@ -127,12 +130,16 @@ const unit = v => v.map(n => n / (Math.hypot(...v) || 1));
 const apart = (a, b) => Math.hypot(...minus(b, a));
 const middle = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 
-// Places evenly spaced along a line, with its ends.
-function spaced(line, steps) {
+// Places evenly spaced along a line, with its ends. Or nearly, for some of them to be as far along it
+// as marks, in metres.
+function spaced(line, steps, marks = []) {
     const along = distancesAlong(line, apart);
     const length = along[along.length - 1];
+    const set = [[0, 0], ...marks.map(at => [Math.round(at / length * steps), at]), [steps, length]];
     return Array.from({ length: steps + 1 }, (_, k) => {
-        const at = length * k / steps;
+        const next = Math.max(set.findIndex(([step]) => step >= k), 1);
+        const [[before, from], [after, to]] = [set[next - 1], set[next]];
+        const at = from + (to - from) * (k - before) / (after - before || 1);
         let i = 1;
         while (i < line.length - 1 && along[i] < at) i++;
         return add(line[i - 1], minus(line[i], line[i - 1]), Math.min((at - along[i - 1]) / (along[i] - along[i - 1] || 1), 1));
@@ -160,12 +167,30 @@ function tightest(a, b, c) {
     return least;
 }
 
+// The middle of a curve from a to c, bent towards b.
+const middleOfCurve = (a, b, c) => middle(middle(a, b), middle(b, c));
+
 // A smooth line towards some places in turn, from one end to the other, in as few curves as will
 // do: its stops (see lineThrough). It's straight for half the way to the first and from the last.
-function curvesTowards(start, between, end, radius) {
+// through has which of the places it has a stop at the middle of the curve for: see middleOfCurve.
+function curvesTowards(start, between, end, radius, through = []) {
     const ends = [middle(start, between[0]), middle(between[between.length - 1], end)];
-    const knots = [start, ends[0], ...between.slice(1).map((place, i) => middle(between[i], place)), ends[1], end];
-    const places = [middle(start, ends[0]), ...between, middle(ends[1], end)]; // what each stretch bends towards
+    const knots = [start, ends[0]];
+    const places = [middle(start, ends[0])]; // what each stretch bends towards
+    const kept = new Set(); // the knots that have to be stops
+    between.forEach((place, i) => {
+        const [here, next] = [knots[knots.length - 1], i < between.length - 1 ? middle(place, between[i + 1]) : ends[1]];
+        if (through.includes(i)) {
+            kept.add(knots.length);
+            knots.push(middleOfCurve(here, place, next));
+            places.push(middle(here, place), middle(place, next));
+        } else {
+            places.push(place);
+        }
+        knots.push(next);
+    });
+    knots.push(end);
+    places.push(middle(ends[1], end));
     const onCurve = (a, b, c, t) => add(add([a[0] * (1 - t) ** 2, a[1] * (1 - t) ** 2], b, 2 * t * (1 - t)), c, t ** 2);
     // One curve, or a straight, for the stretches from one knot to another, or null.
     const asOne = (i, j) => {
@@ -194,7 +219,7 @@ function curvesTowards(start, between, end, radius) {
     const stops = [{ point: start, bend: null }];
     for (let i = 0; i < knots.length - 1;) {
         let [j, best] = [i + 1, asOne(i, i + 1)];
-        for (let k = i + 2, missed = 0; k < knots.length && missed < 3; k++) {
+        for (let k = i + 2, missed = 0; k < knots.length && missed < 3 && !kept.has(k - 1); k++) {
             const one = asOne(i, k);
             if (one) [j, best, missed] = [k, one, 0];
             else missed++;
@@ -205,13 +230,46 @@ function curvesTowards(start, between, end, radius) {
     return stops;
 }
 
+// How far along a line the nearest place on it to another is, in metres, looking at its stretches
+// within reach of one of them.
+function alongNear(line, place, about, reach) {
+    const along = distancesAlong(line, apart);
+    let best = { off: Infinity };
+    for (let i = Math.max(about - reach, 1); i <= Math.min(about + reach, line.length - 1); i++) {
+        const way = minus(line[i], line[i - 1]);
+        const share = Math.min(Math.max(dot(minus(place, line[i - 1]), way) / (dot(way, way) || 1), 0), 1);
+        const off = apart(place, add(line[i - 1], way, share));
+        if (off < best.off) best = { off, at: along[i - 1] + share * (along[i] - along[i - 1]) };
+    }
+    return best.at;
+}
+// Moves points so that the curves towards them go exactly through stations, each { i: which point
+// it's the middle of the curve for, station }, with the points nearby moving too.
+function nudge(points, stations) {
+    for (let tries = 0; tries < NUDGES; tries++) {
+        for (const { i, station } of stations) {
+            const [before, here, after] = points.slice(i - 1, i + 2);
+            const off = minus(station, middleOfCurve(middle(before, here), here, middle(here, after)));
+            for (let k = 1 - NUDGE_STEPS; k < NUDGE_STEPS; k++) {
+                const share = Math.abs(k) / NUDGE_STEPS;
+                points[i + k] = add(points[i + k], off, (1 - share) ** 2 * (1 + 2 * share));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- finding the way
+// How many metres a step along a line is. It and a place to the side are such that turning by one is
+// a curve of twice the radius.
+const stepFor = (radius, stray) =>
+    Math.max(Math.min(MAX_STEP_M, Math.sqrt(radius * stray / 20)), Math.sqrt(radius * stray / 50));
+
 // The best way for a stretch of a line, as stops, or null if it's too short to change. line is its
-// points, and ways the directions it has to go at each end, or null for any, all on the plane.
-async function bestWay(line, ways, { radius, grade, stray, survey, pause }) {
+// points, ways the directions it has to go at each end, or null for any, and through where it has to
+// go on the way, going any way there, as { at: how far along it is, place }. They're all on the plane.
+async function bestWay(line, ways, through, { radius, grade, stray, survey, pause }) {
     const long = distancesAlong(line, apart).pop();
-    // A step along, and a place to the side, are such that turning by one is a curve of twice the radius.
-    const wanted = Math.max(Math.min(MAX_STEP_M, Math.sqrt(radius * stray / 20)), Math.sqrt(radius * stray / 50));
+    const wanted = stepFor(radius, stray);
     const steps = Math.round(long / wanted);
     if (steps < MIN_STEPS) return null;
     const was = spaced(line, steps);
@@ -223,14 +281,25 @@ async function bestWay(line, ways, { radius, grade, stray, survey, pause }) {
         return Math.atan2(cross(a, b), dot(a, b)) / Math.hypot(...a);
     };
     const driftOf = places => Math.max(...places.map((p, i) => apart(p, was[i])));
+    // Smoothing a loop can turn its ends too far from the way they have to go to get back to it.
+    const isAstray = places => [[0, 1], [steps - 1, steps]].some(([a, b], k) =>
+        ways[k] && dot(ways[k], unit(minus(places[b], places[a]))) < Math.cos(ASTRAY_RAD));
     let base = was;
     let drift = 0;
     for (let reach = Math.max(stray, radius) / wanted; Math.max(...base.map((_, i) => Math.abs(turns(base, i)))) * stray > 0.6; reach *= 1.3) {
-        const smoother = smoothed(was, Math.max(Math.round(Math.min(reach, steps / 2)), 1));
+        let smoother = smoothed(was, Math.max(Math.round(Math.min(reach, steps / 2)), 1));
+        const isTooSmooth = isAstray(smoother);
+        if (isTooSmooth && base !== was) break;
+        for (let less = Math.min(reach, steps / 2) / 1.3; less >= 1 && isAstray(smoother); less /= 1.3) smoother = smoothed(was, Math.round(less));
         const further = driftOf(smoother);
         if (base !== was && further > 0.7 * stray) break;
         [base, drift] = [smoother, further];
-        if (reach > steps / 2) break;
+        if (isTooSmooth || reach > steps / 2) break;
+    }
+    if (through.length) {
+        // So that there are places straight out to the side to each it has to go through.
+        const reach = Math.ceil((stray + drift) / wanted);
+        base = spaced(base, steps, through.map(({ at, place: station }) => alongNear(base, station, Math.round(at / long * steps), reach)));
     }
     const step = distancesAlong(base, apart).pop() / steps;
     const aside = step ** 2 / (2 * radius);
@@ -264,6 +333,25 @@ async function bestWay(line, ways, { radius, grade, stray, survey, pause }) {
         }
         return 1;
     });
+    // The places on the grid nearest where it has to go through, as the steps they're at and how far
+    // to the side: it can't go anywhere else at those.
+    const stations = through.map(({ at, place: station }) => {
+        let best = { off: Infinity };
+        const about = Math.round(at / long * steps);
+        for (let i = Math.max(about - window, NUDGE_STEPS); i <= Math.min(about + window, steps - NUDGE_STEPS); i++) {
+            for (let j = 0; j < across; j++) {
+                const off = apart(place(i, j), station);
+                if (off < best.off) best = { off, i, j, station };
+            }
+        }
+        return best;
+    });
+    if (stations.some(({ off, i }, k) => off > step || (k && i - stations[k - 1].i < NUDGE_STEPS))) return null;
+    for (const { i, j } of stations) {
+        for (let other = 0; other < across; other++) tooFar[cell(i, other)] = other === j ? 0 : 1;
+    }
+    const pins = stations.map(({ i }) => 2 * i); // with the heights halfway too
+    const furthest = Math.max(0, ...stations.map(({ j }) => Math.abs(j - sides))) + steepest;
     // Inside a bend, steps are shorter than along the middle.
     const shorter = (i, j) => Math.max(1 - (j - sides) * aside * turning[i], SHORTEST);
     const metresOf = (i, j, slope) => step * Math.sqrt(shorter(i, j) ** 2 + (slope * aside / step) ** 2);
@@ -354,11 +442,11 @@ async function bestWay(line, ways, { radius, grade, stray, survey, pause }) {
         const lengths = way.slice(1).flatMap((j, i) => new Array(2).fill(metresOf(i, way[i], j - way[i]) / 2));
         const cells = way.flatMap((j, i) => i ? [halfway(i - 1, way[i - 1], j - way[i - 1]), cell(i, j)] : [cell(i, j)]);
         const [ground, water] = [cells.map(at => heights[at]), cells.map(at => isWater[at])];
-        const track = trackHeights(ground, water, lengths, grade);
+        const track = trackHeights(ground, water, lengths, grade, pins);
         const off = ground.map((h, i) => costOff(h, water[i], track[i]));
         const cost = lengths.reduce((sum, length, i) => sum + length * (1 + (off[i] + off[i + 1]) / 2), 0)
             + way.slice(1, -1).reduce((sum, j, i) => sum + bendCost(i + 1, j, way[i + 2] - 2 * j + way[i]), 0)
-            + OFF_GROUND_WAY * offAtPins(ground, track);
+            + OFF_GROUND_WAY * offAtPins(ground, track, pins);
         return { way, track, cost };
     };
     const improved = async (start, within) => {
@@ -378,9 +466,9 @@ async function bestWay(line, ways, { radius, grade, stray, survey, pause }) {
     const [first, last] = [heights[cell(0, sides)], heights[cell(steps, sides)]];
     const ramp = Array.from({ length: 2 * steps + 1 }, (_, i) => first + (last - first) * i / (2 * steps));
     let best = withTrack(base.map(() => sides));
-    if (ways.some(Boolean)) best.cost = Infinity; // it may not go the way it has to
+    if (ways.some(Boolean) || stations.length) best.cost = Infinity; // it may not go the way it has to
     for (const share of NEARER) {
-        const within = Math.ceil(sides * share);
+        const within = Math.max(Math.ceil(sides * share), stations.length ? furthest : 0);
         const starts = [() => best, () => cheapest(ramp, within), ...TOO_STEEP.map(tooSteep => () => cheapest(null, within, tooSteep))];
         for (const start of starts) {
             await pause();
@@ -399,7 +487,10 @@ async function bestWay(line, ways, { radius, grade, stray, survey, pause }) {
     const points = way.map((j, i) => place(i, j + ease(firstOff, i) - ease(lastOff, steps - i)));
     points[0] = line[0];
     points[steps] = line[line.length - 1];
-    return curvesTowards(points[0], points.slice(1, -1), points[steps], radius);
+    nudge(points, stations);
+    if (ways[0]) points[1] = add(points[0], ways[0], apart(points[0], points[1]));
+    if (ways[1]) points[steps - 1] = add(points[steps], ways[1], -apart(points[steps - 1], points[steps]));
+    return curvesTowards(points[0], points.slice(1, -1), points[steps], radius, stations.map(({ i }) => i - 1));
 }
 
 // ------------------------------------------------------------------ for a whole line
@@ -423,10 +514,11 @@ async function assess(line, grade, survey, fixed = []) {
 
 // The line with an easier way found for it: { stops, before, after: see assess, tightest: the
 // radius of its tightest curve }. stops are the line's own, and fixed the places on it that can't
-// move, as metres along it. joins says whether each end meets another line, so has to go the way
-// it did. pause() is waited for every so often, for the page to keep up. Throws a
-// NoWayError if it can't.
-export async function fitToTerrain(stops, { fixed = [], joins = [false, false], radius, grade, stray, survey, pause = async () => {} }) {
+// move, as metres along it. It goes the way it did through those, but for the ones in stations, which
+// it can go through any way, without a corner, if there's room. joins says whether each end meets
+// another line, so has to go the way it did. A loop has no corner where its ends meet. pause() is
+// waited for every so often, for the page to keep up. Throws a NoWayError if it can't.
+export async function fitToTerrain(stops, { fixed = [], stations = [], joins = [false, false], radius, grade, stray, survey, pause = async () => {} }) {
     const line = lineThrough(stops);
     const lats = line.map(([, lat]) => lat);
     const origin = [line[0][0], (Math.min(...lats) + Math.max(...lats)) / 2];
@@ -437,8 +529,17 @@ export async function fitToTerrain(stops, { fixed = [], joins = [false, false], 
     const length = along[along.length - 1];
     if (length > MAX_LENGTH_M) throw new NoWayError("This line is too long to do at once. Split it first.");
 
-    // Each stretch between places that can't move, with its points.
-    const cuts = [0, ...fixed.filter(at => at > 1 && at < length - 1).sort((a, b) => a - b), length];
+    // Each stretch between places it has to go the same way at, and the others along it. Those too near
+    // one of them to turn are the same.
+    const between = fixed.filter(at => at > 1 && at < length - 1).sort((a, b) => a - b);
+    const cuts = [0, ...between.filter(at => !stations.includes(at)), length];
+    const room = (NUDGE_STEPS + 1) * stepFor(radius, stray);
+    const free = [];
+    for (const at of between.filter(one => stations.includes(one))) {
+        if ([...cuts, ...free].every(other => Math.abs(other - at) >= room)) free.push(at);
+        else cuts.push(at);
+    }
+    cuts.sort((a, b) => a - b);
     const pointAt = at => {
         const i = Math.max(along.findIndex((m, k) => k && m >= at), 1);
         const on = line.find((_, k) => Math.abs(along[k] - at) < 0.5); // exactly, for what's joined to it
@@ -446,21 +547,41 @@ export async function fitToTerrain(stops, { fixed = [], joins = [false, false], 
     };
     // The way it goes at a place: what's between those a little before and after.
     const wayAt = at => unit(minus(flat(pointAt(Math.min(at + 10, length))), flat(pointAt(Math.max(at - 10, 0)))));
+    // Where a loop starts and ends, it goes one way through both, unless it doubles back there, or has
+    // a corner where it meets another line.
+    const angle = isLoop(stops) ? loopAngle(stops) : Infinity;
+    const closing = isSmoothAngle(angle) || (isCorner(angle) && !joins.some(Boolean)) ? unit(add(wayAt(0), wayAt(length))) : null;
     const out = [{ point: line[0], bend: null }];
     let changed = false;
-    for (let k = 1; k < cuts.length; k++) {
-        const [from, to] = [cuts[k - 1], cuts[k]];
+    // Adds the best way from one place along it to another, through others.
+    const fit = async (from, to, through) => {
         const points = [pointAt(from), ...line.filter((_, i) => along[i] > from + 0.5 && along[i] < to - 0.5), pointAt(to)];
-        const ways = [[from, from > 0 || joins[0]], [to, to < length || joins[1]]].map(([at, isSet]) => isSet ? wayAt(at) : null);
-        const found = await bestWay(points.map(flat), ways, { radius, grade, stray, pause, survey: places => survey(places.map(back)) });
-        if (!found) {
-            out.push(...points.slice(1).map(point => ({ point, bend: null })));
-            continue;
+        const ways = [[from, from > 0 || joins[0]], [to, to < length || joins[1]]]
+            .map(([at, isSet]) => (at === 0 || at === length) && closing ? closing : isSet ? wayAt(at) : null);
+        let found = null;
+        try {
+            found = await bestWay(points.map(flat), ways, through.map(at => ({ at: at - from, place: flat(pointAt(at)) })),
+                { radius, grade, stray, pause, survey: places => survey(places.map(back)) });
+        } catch (err) {
+            if (!(err instanceof NoWayError) || !through.length) throw err;
         }
-        changed = true;
-        out.push(...found.slice(1).map(({ point, bend }, i, all) => ({
+        if (!found && through.length) {
+            // Too much at once, or no way through them all: in two, going the way it did at one of them.
+            const half = through.length >> 1;
+            await fit(from, through[half], through.slice(0, half));
+            await fit(through[half], to, through.slice(half + 1));
+            return;
+        }
+        changed ||= Boolean(found);
+        // It stays as it is if there's none.
+        if (!found) out.push(...points.slice(1).map(point => ({ point, bend: null })));
+        else out.push(...found.slice(1).map(({ point, bend }, i, all) => ({
             point: i === all.length - 1 ? points[points.length - 1] : round(back(point)), bend: bend && round(back(bend)),
         })));
+    };
+    for (let k = 1; k < cuts.length; k++) {
+        const [from, to] = [cuts[k - 1], cuts[k]];
+        await fit(from, to, free.filter(at => at > from && at < to));
     }
     if (!changed) throw new NoWayError("This line is too short to find another way for, or has too many places on it that can't move.");
     const fitted = lineThrough(out);

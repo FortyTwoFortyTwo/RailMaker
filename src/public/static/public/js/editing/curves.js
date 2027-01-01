@@ -27,6 +27,10 @@ export function lineThrough(stops) {
     return stops.flatMap(({ point, bend }, i) => i && bend ? curveTo(stops[i - 1].point, bend, point) : [point]);
 }
 
+// A line's stops the other way round: a bend is then for the stretch from what was the stop after.
+export const reversed = stops =>
+    stops.map(({ point }, i) => ({ point, bend: i < stops.length - 1 ? stops[i + 1].bend : null })).reverse();
+
 // Where the line comes from as it reaches the last of its stops, or null if it only has one.
 export function comingFrom(stops) {
     if (stops.length < 2) return null;
@@ -97,9 +101,7 @@ export const goesOn = (stops, place, way) => {
 // A line's stops with more, which start where it ends, or at its start if i is 0.
 export function extended(stops, i, more) {
     if (i > 0) return [...stops, ...more.slice(1)];
-    // Backwards, a bend is for the stretch from what was the stop after.
-    const back = more.map(({ point }, k) => ({ point, bend: k < more.length - 1 ? more[k + 1].bend : null })).reverse();
-    return [...back, ...stops.slice(1)];
+    return [...reversed(more), ...stops.slice(1)];
 }
 
 // ------------------------------------------------------------- changing a curve
@@ -203,9 +205,119 @@ export function moveShaper(stops, i, isBend, to, alone = false) {
     return out;
 }
 
-// The stops with any at one place moved to another: see moveShaper.
+// The stops with any at one place moved to another: see moveInLoop.
 export const moveFrom = (stops, from, to, alone = false) =>
-    stops.reduce((now, { point }, i) => isAt(point, from) ? moveShaper(now, i, false, to, alone) : now, stops);
+    stops.reduce((now, { point }, i) => isAt(point, from) ? moveInLoop(now, i, false, to, alone) : now, stops);
+
+// --------------------------------------------------- joining curves smoothly
+const DOUBLING_BACK_RAD = 2.6; // turning more than this isn't for a train to go round
+const SHARES = 20;             // how many ways for them to meet are tried
+
+// How much a train turns at a place, given two ways there (see comingFrom), and whether that's a
+// corner it could go round if it was smooth.
+export const cornerAngle = (place, from, other) => turn(metres(from, place), metres(place, other));
+export const isSmoothAngle = angle => angle < SMOOTH_RAD;
+export const isCorner = angle => angle >= SMOOTH_RAD && angle < DOUBLING_BACK_RAD;
+
+// The stops with the last stretch arriving from another way, [east, north] of length 1, by moving
+// or adding its bend. No point moves, and the line has no new corners. Null if it can't.
+function arrivingFrom(stops, [ux, uy]) {
+    const i = stops.length - 1;
+    const [{ point: start, bend: startBend }, { point: end, bend }] = stops.slice(-2);
+    const [ox, oy] = metres(end, comingFrom(stops));
+    if (turn([ox, oy], [ux, uy]) < 1e-6) return stops;
+    const now = stops.map((stop, k) => k === i ? { point: end, bend: bend || between(start, end, 0.5) } : stop);
+    const from = now[i].bend;
+    const was = distance(end, from);
+    const placed = far => round(moved(end, [ux * far, uy * far]));
+    if (i > 1 && turn(metres(comingFrom(stops.slice(0, i)), start), metres(start, from)) < SMOOTH_RAD) {
+        // Where it still leaves the stop before the way it did, if it can, so the rest can stay.
+        const [[fx, fy], [vx, vy]] = [metres(end, start), metres(start, from)];
+        const crossed = ux * vy - uy * vx;
+        const [far, ahead] = [(fx * vy - fy * vx) / crossed, (fx * uy - fy * ux) / crossed];
+        if (far > was * MIN_REACH && far < was / MIN_REACH && ahead > MIN_AHEAD) {
+            return now.map((stop, k) => k === i ? { ...stop, bend: placed(far) } : stop);
+        }
+        if (!startBend) return null; // it's straight there, so there's no curve to go with it
+    }
+    return moveShaper(now, i, true, placed(was));
+}
+
+// Two lines that meet at a place, as stops ending there, without a corner between them: only their
+// bends move, each about as much as the other, or a curve to go with a straight. The second can
+// be null, for the first to go with what comes from a way there, which stays as it is. Returns the
+// stops of each, or null if it can't be done without moving a point.
+export function joinedSmoothly(one, other, way = comingFrom(other)) {
+    for (const [back, on] of waysThrough(one, other, way)) {
+        const first = arrivingFrom(one, back);
+        const second = other && arrivingFrom(other, on);
+        if (first && (second || !other)) return [first, second];
+    }
+    return null;
+}
+// The ways two lines could both go through the place they end at, the best first: [the way back
+// along the first, and the way on], each [east, north] of length 1.
+function waysThrough(one, other, way) {
+    const { point: place } = one[one.length - 1];
+    const [[ax, ay], [bx, by]] = [metres(comingFrom(one), place), metres(place, way)];
+    const turned = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+    const [oneBends, otherBends] = [one, other].map(stops => Boolean(stops && stops[stops.length - 1].bend));
+    // How much of the turn is made by the first.
+    const best = !other || (oneBends && !otherBends) ? 1 : otherBends && !oneBends ? 0 : 0.5;
+    const shares = !other ? [best] : Array.from({ length: SHARES + 1 }, (_, k) => k / SHARES)
+        .sort((a, b) => Math.abs(a - best) - Math.abs(b - best));
+    return shares.map(share => {
+        const heading = Math.atan2(ay, ax) + share * turned;
+        const on = [Math.cos(heading), Math.sin(heading)];
+        return [on.map(v => -v), on];
+    });
+}
+
+// ------------------------------------------------------------------- loops
+const SETTLED_RAD = 0.01; // changes to a corner smaller than this don't matter
+const LOOP_PASSES = 8;    // changing one end can change the other, so it can take a few goes
+
+// Whether a line ends where it starts.
+export const isLoop = stops => stops.length > 2 && isAt(stops[0].point, stops[stops.length - 1].point);
+// How much it turns there.
+export const loopAngle = stops => cornerAngle(stops[0].point, comingFrom(stops), comingFrom(reversed(stops)));
+// How much it turns at each of its other points.
+const anglesBetween = stops => stops.slice(1, -1).map(({ point, bend }, k) =>
+    cornerAngle(point, bend || stops[k].point, stops[k + 2].bend || stops[k + 2].point));
+
+// A loop without a corner where it starts and ends, or any new ones: see joinedSmoothly. Of the ways
+// it could be, it's the one that makes the corners it has elsewhere the least worse. Null if it
+// can't be, as with only two curves.
+export function loopedSmoothly(stops) {
+    const were = anglesBetween(stops);
+    let [best, least] = [null, Infinity];
+    for (const [back, on] of waysThrough(stops, reversed(stops), comingFrom(reversed(stops)))) {
+        let now = stops;
+        for (let pass = 0; now && pass < LOOP_PASSES; pass++) {
+            const ended = arrivingFrom(now, back);
+            const started = ended && arrivingFrom(reversed(ended), on);
+            now = started && reversed(started);
+            if (now && loopAngle(now) < SMOOTH_RAD / 10) {
+                const are = anglesBetween(now);
+                const worse = Math.max(0, ...are.map((angle, i) => angle - were[i]));
+                const hasNew = are.some((angle, i) => were[i] < SMOOTH_RAD && angle >= SMOOTH_RAD);
+                if (!hasNew && worse < least - SETTLED_RAD) [best, least] = [now, worse];
+                break;
+            }
+        }
+        if (least < SETTLED_RAD) break;
+    }
+    return best;
+}
+// The same as moveShaper, but a loop stays one, and without a corner where it starts and ends if it
+// had none, and can. With alone, nothing else moves.
+export function moveInLoop(stops, i, isBend, to, alone = false) {
+    if (alone || !isLoop(stops)) return moveShaper(stops, i, isBend, to, alone);
+    const last = stops.length - 1;
+    const now = !isBend && (i === 0 || i === last) ? moveShaper(moveShaper(stops, 0, false, to), last, false, to)
+        : moveShaper(stops, i, isBend, to);
+    return loopAngle(stops) < SMOOTH_RAD ? loopedSmoothly(now) || now : now;
+}
 
 // The middle of the stretch to a stop from the one before.
 export function middleOf(stops, i) {
