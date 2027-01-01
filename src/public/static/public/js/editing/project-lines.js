@@ -1,7 +1,8 @@
-// What a project's changes make of the lines and stations drawn: the changed tracks themselves, the route
-// sections made from them (one line per route, drawn zoomed out), and the overview. Nothing
-// here needs the map.
+// What a project's changes make of the lines and stations drawn: the changed tracks themselves,
+// the route sections made from them (one line per route, drawn zoomed out), and the overview.
+// Nothing here needs the map.
 
+import { between, distance, nearestOnLine } from "./geometry.js";
 import { tracksBeside, withTrackCount, without } from "./parallel-tracks.js";
 import { changedProperties, coordinatesNow, propertiesNow } from "./project.js";
 
@@ -16,25 +17,6 @@ const lineFeature = (id, properties, coordinates) =>
 const PIECE_M = 50;     // route sections are looked at in pieces up to this long
 const BESIDE_M = 60;    // a track this near a piece is one of those it stands for
 const PAST_END_M = 8;   // unless it's only its end that is, and not this near
-const METRES_PER_DEG = 111320;
-
-// How far a point is from a line, in metres, and whether the nearest part is one of its ends.
-function nearest([x, y], coordinates) {
-    const kx = METRES_PER_DEG * Math.cos(y * Math.PI / 180);
-    let best = { distance: Infinity, atEnd: false };
-    for (let i = 1; i < coordinates.length; i++) {
-        const [[ax, ay], [bx, by]] = [coordinates[i - 1], coordinates[i]]
-            .map(([lng, lat]) => [(lng - x) * kx, (lat - y) * METRES_PER_DEG]);
-        const [dx, dy] = [bx - ax, by - ay];
-        const along = -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1);
-        const t = Math.min(Math.max(along, 0), 1);
-        const distance = Math.hypot(ax + t * dx, ay + t * dy);
-        if (distance < best.distance) {
-            best = { distance, atEnd: (i === 1 && along < 0) || (i === coordinates.length - 1 && along > 1) };
-        }
-    }
-    return best;
-}
 
 // A route section in short pieces, [{ from, to, tracks }, ...]: each piece's ends, and which
 // of the section's tracks (members) run along it. A section also lists tracks that only
@@ -43,15 +25,14 @@ function piecesOf(section, members) {
     const pieces = [];
     const { coordinates } = section.geometry;
     for (let i = 1; i < coordinates.length; i++) {
-        const [[ax, ay], [bx, by]] = [coordinates[i - 1], coordinates[i]];
-        const length = Math.hypot((bx - ax) * Math.cos(ay * Math.PI / 180), by - ay) * METRES_PER_DEG;
-        const n = Math.max(1, Math.ceil(length / PIECE_M));
-        const at = k => k === n ? [bx, by] : [ax + (bx - ax) * k / n, ay + (by - ay) * k / n];
+        const [a, b] = [coordinates[i - 1], coordinates[i]];
+        const n = Math.max(1, Math.ceil(distance(a, b) / PIECE_M));
+        const at = k => k === n ? b : between(a, b, k / n);
         for (let k = 0; k < n; k++) {
             const middle = at(k + 0.5);
             const tracks = members.filter(m => {
-                const { distance, atEnd } = nearest(middle, m.geometry.coordinates);
-                return distance <= (atEnd ? PAST_END_M : BESIDE_M);
+                const found = nearestOnLine(middle, m.geometry.coordinates);
+                return found.distance <= (found.isPast ? PAST_END_M : BESIDE_M);
             });
             pieces.push({ from: at(k), to: at(k + 1), tracks });
         }
@@ -329,23 +310,9 @@ export function changedStations(features, changes) {
 
 // The nearest place on a line to a point ([lng, lat]), or one of its ends if that's within reach
 // too: { point, distance (in metres), isEnd }.
-export function nearestOn([x, y], coordinates, reach) {
-    const kx = METRES_PER_DEG * Math.cos(y * Math.PI / 180);
-    const metres = ([lng, lat]) => Math.hypot((lng - x) * kx, (lat - y) * METRES_PER_DEG);
-    let best = { point: null, distance: Infinity, isEnd: true };
-    for (const end of [coordinates[0], coordinates[coordinates.length - 1]]) {
-        const distance = metres(end);
-        if (distance <= reach && distance < best.distance) best = { point: end, distance, isEnd: true };
-    }
-    if (best.point) return best;
-    for (let i = 1; i < coordinates.length; i++) {
-        const [[ax, ay], [bx, by]] = [coordinates[i - 1], coordinates[i]];
-        const [dx, dy] = [(bx - ax) * kx, (by - ay) * METRES_PER_DEG];
-        const along = ((x - ax) * kx * dx + (y - ay) * METRES_PER_DEG * dy) / (dx * dx + dy * dy || 1);
-        const t = Math.min(Math.max(along, 0), 1);
-        const point = [ax + t * (bx - ax), ay + t * (by - ay)];
-        const distance = metres(point);
-        if (distance < best.distance) best = { point, distance, isEnd: false };
-    }
-    return best;
+export function nearestOn(to, coordinates, reach) {
+    const [end] = [coordinates[0], coordinates[coordinates.length - 1]]
+        .map(point => ({ point, distance: distance(to, point), isEnd: true }))
+        .sort((a, b) => a.distance - b.distance);
+    return end.distance <= reach ? end : { ...nearestOnLine(to, coordinates), isEnd: false };
 }

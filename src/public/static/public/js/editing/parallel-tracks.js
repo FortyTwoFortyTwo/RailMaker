@@ -1,40 +1,11 @@
 // Drawing as many tracks as a route is given: new ones alongside those it has, or only some of
 // those. In metres, on coordinates ([[lng, lat], ...]). Nothing here needs the map.
 
-const METRES_PER_DEG = 111320;
+import { between, distance, metres, moved, nearestOnLine } from "./geometry.js";
+
 const SPACING_M = 4;     // between the middles of two tracks: a little over Britain's usual 3.4 m
 const MAX_MITRE = 2;     // how far out a sharp corner can go, in spacings
 const MIN_STRETCH_M = 1; // anything shorter isn't worth drawing
-
-const scaleAt = lat => METRES_PER_DEG * Math.cos(lat * Math.PI / 180);
-// From one point to another, in metres east and north.
-const between = ([ax, ay], [bx, by]) => [(bx - ax) * scaleAt(ay), (by - ay) * METRES_PER_DEG];
-
-// The nearest place on a line to a point: { at (metres along the line), point, past (whether the
-// point is beyond its end) }.
-function project(point, coordinates) {
-    let best = null;
-    let before = 0;
-    for (let i = 1; i < coordinates.length; i++) {
-        const a = coordinates[i - 1];
-        const b = coordinates[i];
-        const [dx, dy] = between(a, b);
-        const length = Math.hypot(dx, dy);
-        if (!length) continue;
-        const [px, py] = between(a, point);
-        const along = (px * dx + py * dy) / length ** 2;
-        const t = Math.min(Math.max(along, 0), 1);
-        const distance = Math.hypot(px - t * dx, py - t * dy);
-        if (!best || distance < best.distance) {
-            best = {
-                distance, at: before + t * length, past: (i === 1 && along < 0) || (i === coordinates.length - 1 && along > 1),
-                point: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])],
-            };
-        }
-        before += length;
-    }
-    return best;
-}
 
 // The part of a line from one distance along it to another, or null if there's next to none.
 function part(coordinates, from, to) {
@@ -43,12 +14,9 @@ function part(coordinates, from, to) {
     let before = 0;
     for (let i = 1; i < coordinates.length; i++) {
         const [a, b] = [coordinates[i - 1], coordinates[i]];
-        const length = Math.hypot(...between(a, b));
+        const length = distance(a, b);
         if (!length) continue;
-        const at = metres => {
-            const t = (metres - before) / length;
-            return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-        };
+        const at = along => between(a, b, (along - before) / length);
         const end = before + length;
         if (end > from && before < to) {
             if (!out.length) out.push(from > before ? at(from) : a);
@@ -60,11 +28,11 @@ function part(coordinates, from, to) {
 }
 
 // A line this many metres to the right of another, going along it (or the left, if negative).
-function beside(coordinates, metres) {
-    const points = coordinates.filter((c, i) => i === 0 || Math.hypot(...between(coordinates[i - 1], c)) > 0.01);
+function beside(coordinates, offset) {
+    const points = coordinates.filter((c, i) => i === 0 || distance(coordinates[i - 1], c) > 0.01);
     if (points.length < 2) return null;
     const normals = points.slice(1).map((b, i) => {
-        const [dx, dy] = between(points[i], b);
+        const [dx, dy] = metres(points[i], b);
         const length = Math.hypot(dx, dy);
         return [dy / length, -dx / length];
     });
@@ -73,8 +41,8 @@ function beside(coordinates, metres) {
         const sum = [a[0] + b[0], a[1] + b[1]];
         // Further out at a corner, so the lines either side of it stay as far apart.
         const along = (sum[0] * a[0] + sum[1] * a[1]) || 1;
-        const out = metres * Math.min(1 / along, MAX_MITRE / (Math.hypot(...sum) || 1));
-        return [p[0] + sum[0] * out / scaleAt(p[1]), p[1] + sum[1] * out / METRES_PER_DEG];
+        const out = offset * Math.min(1 / along, MAX_MITRE / (Math.hypot(...sum) || 1));
+        return moved(p, [sum[0] * out, sum[1] * out]);
     });
 }
 
@@ -91,16 +59,16 @@ export function tracksBeside(coordinates, count) {
 }
 
 // The tracks running along a short piece of a route ({ from, to, tracks }), from the left to the
-// right of it: [{ track, at (metres along it) }, ...]. Where one ends and another starts, only the one that's there.
+// right of it: [{ track, along (metres from its start) }, ...]. Where one ends and another starts, only the one that's there.
 function acrossPiece({ from, to, tracks }) {
-    const middle = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
-    const [dx, dy] = between(from, to);
+    const middle = between(from, to, 0.5);
+    const [dx, dy] = metres(from, to);
     const placed = tracks.map(track => {
-        const { at, point, past } = project(middle, track.geometry.coordinates);
-        const [x, y] = between(middle, point);
-        return { track, at, past, right: x * dy - y * dx };
+        const { along, point, isPast } = nearestOnLine(middle, track.geometry.coordinates);
+        const [x, y] = metres(middle, point);
+        return { track, along, isPast, right: x * dy - y * dx };
     });
-    const there = placed.filter(({ past }) => !past);
+    const there = placed.filter(({ isPast }) => !isPast);
     return (there.length ? there : placed).sort((a, b) => a.right - b.right);
 }
 
@@ -127,8 +95,8 @@ export function withTrackCount(pieces, count, dropped) {
             while (j < pieces.length && has(j) === track) j++;
             if (track) {
                 const { coordinates } = track.geometry;
-                const a = project(pieces[i].from, coordinates).at;
-                const b = project(pieces[j - 1].to, coordinates).at;
+                const a = nearestOnLine(pieces[i].from, coordinates).along;
+                const b = nearestOnLine(pieces[j - 1].to, coordinates).along;
                 use(track, Math.min(a, b), Math.max(a, b), a <= b);
             }
             i = j;
@@ -149,8 +117,8 @@ export function withTrackCount(pieces, count, dropped) {
         // Which go from each piece: from the outside in, always leaving as many as there should be.
         const chosen = new Set();
         const going = across.map(tracks => {
-            const isOut = ({ track, at }) => dropped.has(track.id)
-                && dropped.get(track.id).stretches.some(([from, to]) => at >= from && at <= to);
+            const isOut = ({ track, along }) => dropped.has(track.id)
+                && dropped.get(track.id).stretches.some(([from, to]) => along >= from && along <= to);
             const left = tracks.filter(t => !isOut(t));
             const out = new Set();
             for (let k = Math.min(now - (tracks.length - left.length), left.length) - count; k > 0; k--) {

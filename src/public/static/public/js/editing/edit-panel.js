@@ -5,7 +5,7 @@
 import { map, mapEl } from "../common/basemap.js";
 import {
     CRS_PATTERN, MAX_BYTES, NEW_LINE, NUMBER_RANGES, Project, changedProperties, coordinatesNow, editableProps, fileName,
-    newId, newStation, propertiesNow, readProject, withProperty,
+    newId, newStation, propertiesNow, readProject, shapeOf, stopsNow, withProperty,
 } from "./project.js";
 import { justDismissed, openMenu } from "./edit-menu.js";
 import * as railways from "../railways/railways.js";
@@ -26,7 +26,9 @@ let open = false;
 // before any change. (For one added, as it was when picked.)
 let picked = new Map();
 let using = null; // the tool in use: "line", "station" or "move"
-let drawn = 0;    // points of the line being drawn
+let moving = null; // the id of what "move" has handles on
+let drawn = 0;    // clicks of the line being drawn
+let nextClick = "start"; // and what its next is for: see drawLine in edit-shapes.js
 let crowded = false; // too many points in view to move them
 let message = "";
 let question = null; // { text, yes, go }, asked in the panel before something is replaced
@@ -42,9 +44,9 @@ control.onAdd = () => {
 };
 
 // ------------------------------------------------------------------ drawing it
-const button = (action, icon, label, { disabled = false, style = "outline-secondary", title = "" } = {}) =>
+const button = (action, icon, label, { disabled = false, style = "outline-secondary", title = "", pressed = null } = {}) =>
     `<button type="button" class="btn btn-sm btn-${style}" data-action="${action}" data-key="${action}"` +
-    `${disabled ? " disabled" : ""}${title ? ` title="${title}" aria-label="${title}"` : ""}>` +
+    `${disabled ? " disabled" : ""}${pressed === null ? "" : ` aria-pressed="${pressed}"`}${title ? ` title="${title}" aria-label="${title}"` : ""}>` +
     `<i class="fa-solid ${icon}" aria-hidden="true"></i>${label ? ` ${label}` : ""}</button>`;
 const count = (n, one) => `${fmt.format(n)} ${one}${n === 1 ? "" : "s"}`;
 const labelOf = prop => LABELS[prop] || index.categories[prop].label;
@@ -66,6 +68,8 @@ const nowOf = (id, { properties, coordinates }) => {
     return change ? { properties: propertiesNow(change), coordinates: coordinatesNow(change) } : { properties, coordinates };
 };
 const pickedType = () => picked.size ? [...picked.values()][0].type : null;
+// Whether the points of a line are shown, which they are for as long as it's the one picked.
+const isShowingPoints = () => using === "move" && pickedType() === "line";
 const NOUNS = { line: "track", station: "station" };
 const unnamed = type => type === "station" ? "Unnamed station" : "Unnamed line";
 
@@ -100,17 +104,33 @@ const TOOL_HINTS = {
     station: "Click where the station goes. It snaps to a line nearby, unless you hold Alt.",
     move: "Drag the handle to move it.",
 };
+const LINE_HINTS = {
+    start: "Click where the line starts.",
+    point: "Click the next point along the line.",
+    bend: "Click where the line should bend towards: the further out, the curvier.",
+    nextBend: "Click for how curvy it is next: the further away, the curvier. It carries on the way the line's going.",
+    through: "Click where the curve goes to.",
+};
 function toolHtml() {
     if (using === "line") {
-        return `<div class="legend-note">Click along the line's route, and double-click to end it. It snaps to lines nearby, unless you hold Alt.</div>` +
+        const mode = (action, icon, label, on) => button(action, icon, label, { style: on ? "secondary" : "outline-secondary", pressed: on });
+        return `<div class="edit-buttons">` + mode("drawCurved", "fa-bezier-curve", "Curved", shapes.isCurved()) +
+            mode("drawStraight", "fa-slash", "Straight", !shapes.isCurved()) + `</div>` +
+            `<div class="legend-note"><strong>${LINE_HINTS[nextClick === "bend" && drawn > 1 ? "nextBend" : nextClick]}</strong> Double-click to end the line. It snaps to lines nearby, unless you hold Alt.</div>` +
             `<div class="edit-buttons">` + button("finish", "fa-check", "Finish", { disabled: drawn < 2, style: "primary" }) +
-            button("undoPoint", "fa-arrow-rotate-left", "Last point", { disabled: !drawn }) + button("stop", "fa-xmark", "Cancel") + `</div>`;
+            button("undoPoint", "fa-arrow-rotate-left", "Undo click", { disabled: !drawn }) + button("stop", "fa-xmark", "Cancel") + `</div>`;
     }
-    const hint = using !== "move" || pickedType() === "station" ? TOOL_HINTS[using]
-        : crowded ? "Zoom in to see this line's points."
-            : "Drag a point to move it, or a faint one to add a point. Right-click a point to take it out. The ends snap to other lines.";
-    return `<div class="legend-note">${hint}</div><div class="edit-buttons">` +
+    return `<div class="legend-note">${TOOL_HINTS[using]}</div><div class="edit-buttons">` +
         (using === "move" ? button("stop", "fa-check", "Finish moving", { style: "primary" }) : button("stop", "fa-xmark", "Cancel")) + `</div>`;
+}
+
+// What can be done with the points of the lines picked.
+function pointsHint(there) {
+    const change = project.changes.get(there[0][0]);
+    if (there.length > 1) return "Pick a single track to see its points.";
+    return crowded ? "Zoom in to see this line's points."
+        : "Drag a point to move it, or a faint one to add a point. Right-click a point to take it out. The ends snap to other lines." +
+            (change && change.stops ? " Drag a square to change a curve, or right-click it to make that stretch straight. Other squares move if they need to, to keep curves smoothly joined, unless you hold Alt." : "");
 }
 
 function pickedHtml() {
@@ -126,9 +146,10 @@ function pickedHtml() {
     const title = names.size === 1 ? escapeHtml([...names][0]) : count(names.size, "different name");
     return `<div class="legend-title">${title}</div>` +
         `<div class="legend-subtitle">${count(lines.length, NOUNS[type])} picked${there.length < lines.length ? `, ${fmt.format(lines.length - there.length)} removed` : ""}</div>` +
+        (type === "line" && there.length ? `<div class="legend-note">${pointsHint(there)}</div>` : "") +
         (there.length ? editableProps(type, index.categories).map(prop => fieldHtml(prop, there)).join("") : "") +
         `<div class="edit-buttons">` +
-        (lines.length === 1 && there.length ? button("move", "fa-up-down-left-right", type === "line" ? "Move points" : "Move") : "") +
+        (type === "station" && there.length && using !== "move" ? button("move", "fa-up-down-left-right", "Move") : "") +
         (type === "line" ? button("route", "fa-route", "Whole section", { title: "Pick every track of this route section" }) : "") +
         (there.length ? button("remove", "fa-trash", "Remove", { style: "outline-danger" }) : "") +
         (lines.some(([id]) => project.changes.has(id) && !isAdded(id)) ? button("original", "fa-rotate-left", "Back to original") : "") +
@@ -183,7 +204,8 @@ function html() {
         `<div class="edit-buttons">` + button("new", "fa-file", "New") + button("upload", "fa-upload", "Upload") +
         button("download", "fa-download", "Download", { style: project.downloaded ? "outline-secondary" : "primary" }) + `</div>` +
         (project.downloaded ? "" : `<div class="legend-note">Changes not downloaded yet</div>`) +
-        notesHtml() + `<hr>` + (using ? toolHtml() : "") + (using === null || using === "move" ? pickedHtml() : "") + changesHtml();
+        notesHtml() + `<hr>` + (using && !isShowingPoints() ? toolHtml() : "") +
+        (using === null || using === "move" ? pickedHtml() : "") + changesHtml();
 }
 
 // Redraws the panel, keeping the keyboard and the list where they were: in a moment, as a field
@@ -228,7 +250,14 @@ function mark() {
         ...[...picked].map(([id, line]) => feature(nowOf(id, line).coordinates, "selected")),
     ]);
 }
+// Puts handles on the points of the line picked, if it's just one, and takes them off once it isn't.
+function showPoints() {
+    const [id] = picked.size === 1 ? picked.keys() : [null];
+    if (using === "move" && moving !== id) stopTool();
+    if (using === null && id !== null && pickedType() === "line") startMoving();
+}
 function refresh() {
+    showPoints();
     render();
     mark();
 }
@@ -289,11 +318,11 @@ async function givenTracksWith(lines) {
     return new Map(ids.map(id => [id, before(project.changes.get(id))]));
 }
 
-// Adds a line or station, and picks it.
-function add(type, properties, coordinates) {
+// Adds a line or station, and picks it. shape is { coordinates, and for a line with curves stops }.
+function add(type, properties, shape) {
     const id = newId();
-    picked = new Map([[id, { type, properties, coordinates }]]);
-    project.update(new Map(project.changes).set(id, { type, id, action: "add", properties, coordinates }));
+    picked = new Map([[id, { type, properties, coordinates: shape.coordinates }]]);
+    project.update(new Map(project.changes).set(id, { type, id, action: "add", properties, ...shape }));
 }
 
 // Lets the one picked be moved with handles on the map, or stops if it can't be.
@@ -301,18 +330,20 @@ let movedHere = false; // while the handles are what's changing the project
 function startMoving() {
     const [[id, was]] = picked.size === 1 ? picked : [[null]];
     if (id === null || isRemoved(id)) return stopTool();
-    const changed = coordinates => {
+    const changed = shape => {
         const { type, ...original } = was;
         const change = project.changes.get(id) || { type, id, action: "edit", properties: {}, original };
         movedHere = true;
-        project.update(new Map(project.changes).set(id, { ...change, coordinates }));
+        project.update(new Map(project.changes).set(id, { ...change, ...shape }));
         movedHere = false;
     };
     using = "move";
-    const { coordinates } = nowOf(id, was);
-    if (was.type === "station") return shapes.moveStation(coordinates, { changed });
-    shapes.moveLine(id, coordinates, {
-        changed,
+    moving = id;
+    if (was.type === "station") {
+        return shapes.moveStation(nowOf(id, was).coordinates, { changed: coordinates => changed({ coordinates }) });
+    }
+    shapes.moveLine(id, stopsNow(project.changes.get(id) || { original: was }), {
+        changed: stops => changed(shapeOf(stops)),
         crowded(now) {
             if (now === crowded) return;
             crowded = now;
@@ -323,6 +354,7 @@ function startMoving() {
 function stopTool() {
     shapes.stop();
     using = null;
+    moving = null;
     crowded = false;
 }
 
@@ -452,11 +484,16 @@ async function pickThese(ids, type, adding = false) {
     return true;
 }
 
+// Gives the value of the field being typed in to what's picked, before something else is.
+function leaveField() {
+    const { activeElement } = document;
+    if (control.div.contains(activeElement)) activeElement.blur();
+}
+
 // A click on the map: for the tool in use, or else to pick what's there. Clicking elsewhere ends
 // moving.
 function mapClicked(e) {
-    const { activeElement } = document;
-    if (control.div.contains(activeElement)) activeElement.blur(); // gives its value to those picked before
+    leaveField();
     if (using === "move") stopTool();
     else if (using) return shapes.click(e);
     pick(e).catch(failed);
@@ -465,12 +502,13 @@ function mapClicked(e) {
 // The menu for a right-click: for the line being drawn, or else for what's there and what can be
 // added. It opens the panel, if what's chosen needs it.
 async function openMenuAt(e) {
-    const { activeElement } = document;
-    if (control.div.contains(activeElement)) activeElement.blur();
+    leaveField();
     if (using === "line") {
         return openMenu(e.containerPoint, [
             { icon: "fa-check", label: "Finish line here", go() { shapes.click(e); shapes.finish(); } },
-            ...(drawn ? [{ icon: "fa-arrow-rotate-left", label: "Take back last point", go: shapes.undoPoint }] : []),
+            ...(drawn ? [{ icon: "fa-arrow-rotate-left", label: "Take back last click", go: shapes.undoPoint }] : []),
+            shapes.isCurved() ? { icon: "fa-slash", label: "Draw straight", go: ACTIONS.drawStraight }
+                : { icon: "fa-bezier-curve", label: "Draw curves", go: ACTIONS.drawCurved },
             { icon: "fa-xmark", label: "Cancel line", go: ACTIONS.stop },
         ]);
     }
@@ -489,7 +527,7 @@ async function openMenuAt(e) {
     openMenu(e.containerPoint, [
         ...(!ids ? [] : [
             withIt("fa-pen", `Change this ${one}`),
-            ...(ids.length === 1 ? [withIt("fa-up-down-left-right", type === "line" ? "Move its points" : "Move this station", ACTIONS.move)] : []),
+            ...(type === "station" ? [withIt("fa-up-down-left-right", "Move this station", ACTIONS.move)] : []),
             withIt("fa-trash", `Remove this ${one}`, ACTIONS.remove),
             null,
         ]),
@@ -497,7 +535,7 @@ async function openMenuAt(e) {
         { icon: "fa-plus", label: "Add a station here", go: opened(() => {
             const { point, line } = shapes.placeAt(e.latlng, { event: e.originalEvent });
             picking++;
-            add("station", newStation(line, index.categories), point);
+            add("station", newStation(line, index.categories), { coordinates: point });
         }) },
     ]);
 }
@@ -535,13 +573,14 @@ const ACTIONS = {
         picked = new Map();
         shapes.drawLine({
             start,
-            changed(n) {
-                drawn = n;
+            changed(clicks, next) {
+                drawn = clicks;
+                nextClick = next;
                 render();
             },
-            done(coordinates) {
+            done(stops) {
                 using = null;
-                add("line", { ...NEW_LINE }, coordinates);
+                add("line", { ...NEW_LINE }, shapeOf(stops));
             },
         });
         using = "line";
@@ -553,12 +592,14 @@ const ACTIONS = {
         shapes.placeStation({
             done(point, line) {
                 using = null;
-                add("station", newStation(line, index.categories), point);
+                add("station", newStation(line, index.categories), { coordinates: point });
             },
         });
         using = "station";
         refresh();
     },
+    drawCurved: () => shapes.setCurved(true),
+    drawStraight: () => shapes.setCurved(false),
     finish: shapes.finish,
     undoPoint: shapes.undoPoint,
     move() {
@@ -589,7 +630,6 @@ const ACTIONS = {
         refresh();
     },
     async route() {
-        stopTool();
         const thisPick = ++picking;
         const ids = await railways.routeOf([...picked].map(([id, { coordinates }]) => ({ id, coordinates })));
         const lines = await linesOf(ids);
@@ -630,6 +670,10 @@ function listen() {
     map.on("contextmenu", e => openMenuAt(e).catch(failed));
     document.addEventListener("keydown", e => {
         if (!open || e.target.matches("input[type=text], input[type=number]")) return;
+        if (isShowingPoints()) { // there's nothing to finish, so Escape stops picking the line
+            if (e.key === "Escape" && !e.target.matches("select")) ACTIONS.unpick();
+            if (e.key === "Escape" || e.key === "Enter") return;
+        }
         if (using && (e.key === "Escape" || (e.key === "Enter" && !e.target.closest("button")))) {
             ACTIONS[e.key === "Enter" && using === "line" ? "finish" : "stop"]();
             return;

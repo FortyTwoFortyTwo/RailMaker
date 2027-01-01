@@ -15,8 +15,12 @@
 //                 for one added, all it has
 //     coordinates where it is now, if it's been added or moved: a line's [[lng, lat], ...], or a
 //                 station's [lng, lat]
+//     stops       for a line with curves in it, what they're made from, which its coordinates
+//                 follow: [{ point, bend: where the line to it bends towards, or null }, ...]
 //     original    { properties, coordinates }, as it was, so it can still be shown if newer map
 //                 data doesn't have it; not for one added
+
+import { lineThrough } from "./curves.js";
 
 const FORMAT = "railmaker-project";
 const FILE_VERSION = 1;
@@ -88,6 +92,10 @@ export function changedProperties(original, changed) {
 export const propertiesNow = ({ action, properties, original }) => action === "add" ? properties
     : changedProperties(original.properties, properties);
 export const coordinatesNow = ({ coordinates, original }) => coordinates || original.coordinates;
+// What a change's line is made from: see lineThrough.
+export const stopsNow = change => change.stops || coordinatesNow(change).map(point => ({ point, bend: null }));
+// A line's shape for a change, from its stops, which are only kept if it has curves.
+export const shapeOf = stops => ({ coordinates: lineThrough(stops), stops: stops.some(({ bend }) => bend) ? stops : undefined });
 
 // --------------------------------------------------------------- checking a file
 class ProjectError extends Error {}
@@ -120,6 +128,16 @@ function readShape(type, coordinates, where) {
     return type === "station" ? [...coordinates] : coordinates.map(c => [...c]);
 }
 
+// A line's shape from its stops, which are checked and copied.
+function readStops(stops, where) {
+    const ok = Array.isArray(stops) && stops.length >= 2 && stops.length <= MAX_POINTS
+        && stops.every(s => isObject(s) && isPoint(s.point) && (s.bend === null || isPoint(s.bend)));
+    check(ok, `${where} has curves that aren't in Great Britain.`);
+    const shape = shapeOf(stops.map(({ point, bend }, i) => ({ point: [...point], bend: i && bend ? [...bend] : null })));
+    check(shape.coordinates.length <= MAX_POINTS, `${where} has too many curves.`);
+    return shape;
+}
+
 const IDS = {
     line: id => Number.isSafeInteger(id) && id > 0,
     station: id => typeof id === "string" && /^[nw][1-9]\d{0,15}$/.test(id),
@@ -144,6 +162,7 @@ function readChange(change, n, categories) {
     }
     if (action === "remove") return out;
     if (action === "add" || change.coordinates !== undefined) out.coordinates = readShape(type, change.coordinates, where);
+    if (type === "line" && out.coordinates && change.stops !== undefined) Object.assign(out, readStops(change.stops, where));
     check(isObject(change.properties), `${where} has no properties.`);
     check(out.coordinates || Object.keys(change.properties).length, `${where} doesn't change anything.`);
     const allowed = new Set([...editableProps(type, categories), ...DETAIL_PROPS]);
@@ -180,8 +199,8 @@ export function readProject(text, categories) {
 export function writeProject({ name, changes }, mapSource) {
     return JSON.stringify({
         format: FORMAT, version: FILE_VERSION, name, saved: new Date().toISOString(), map_source: mapSource,
-        changes: [...changes.values()].map(({ type, id, action, properties, coordinates, original }) =>
-            ({ type, id, action, ...(action === "remove" ? {} : { properties, coordinates }), original })),
+        changes: [...changes.values()].map(({ type, id, action, properties, coordinates, stops, original }) =>
+            ({ type, id, action, ...(action === "remove" ? {} : { properties, coordinates, stops }), original })),
     });
 }
 

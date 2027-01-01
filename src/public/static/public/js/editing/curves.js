@@ -1,0 +1,180 @@
+// Curves for drawing lines with: from one point to another, bent towards a third. On coordinates
+// ([lng, lat]). Nothing here needs the map.
+
+import { between, distance, metres, moved, round } from "./geometry.js";
+
+const TOLERANCE_M = 0.3; // how far the line can be from the true curve
+const MIN_STEPS = 4;
+const MAX_STEPS = 200;
+
+// The points of a curve after its first, ending exactly at to. It leaves from heading for bend,
+// and arrives at to coming from it, so the further away bend is, the curvier it is.
+export function curveTo(from, bend, to) {
+    // Twice how far bend is from halfway: what the gaps between the points and the curve go by.
+    const off = 2 * distance(bend, between(from, to, 0.5));
+    const steps = Math.min(Math.max(Math.ceil(Math.sqrt(off / (4 * TOLERANCE_M))), MIN_STEPS), MAX_STEPS);
+    const out = [];
+    for (let k = 1; k < steps; k++) {
+        const t = k / steps;
+        out.push(round(between(between(from, bend, t), between(bend, to, t), t)));
+    }
+    return [...out, to];
+}
+
+// The coordinates of a line drawn as stops: [{ point, bend: what the line to it from the one
+// before bends towards, or null if it's straight }, ...].
+export function lineThrough(stops) {
+    return stops.flatMap(({ point, bend }, i) => i && bend ? curveTo(stops[i - 1].point, bend, point) : [point]);
+}
+
+// Where the line comes from as it reaches the last of its stops, or null if it only has one.
+export function comingFrom(stops) {
+    if (stops.length < 2) return null;
+    return stops[stops.length - 1].bend || stops[stops.length - 2].point;
+}
+
+// The place straight on from one through another that's as far from the second as a point is, all
+// [x, y] on screen. Null if there's no direction to go in, or the place is further than reach
+// from the point.
+export function straightOn(from, through, point, reach = Infinity) {
+    const [dx, dy] = [through[0] - from[0], through[1] - from[1]];
+    const length = Math.hypot(dx, dy);
+    if (!length) return null;
+    const far = Math.hypot(point[0] - through[0], point[1] - through[1]) / length;
+    const on = [through[0] + dx * far, through[1] + dy * far];
+    return Math.hypot(on[0] - point[0], on[1] - point[1]) > reach ? null : on;
+}
+
+// ------------------------------------------------------------- changing a curve
+const SMOOTH_RAD = 0.05;    // a turn smaller than this isn't a corner
+const GENTLE = 0.1;         // the sine of a turn small enough to take care with
+const MIN_REACH = 0.2;      // how much nearer a bend can get to its point as another moves,
+const MAX_REACH = 1.5;      // and how much further away
+const SETTLED_M = 0.1;      // how far off the line past it can be and count as where it was
+const MIN_AHEAD = 0.02;     // how far on from a straight its bend must be, in lengths of it
+
+// Everything that makes the shape of a line, in order: its points, and each bend between the
+// two it's for. [{ i: the stop it belongs to, isBend, at }, ...]
+export const shapersOf = stops => stops.flatMap(({ point, bend }, i) =>
+    [...(i && bend ? [{ i, isBend: true, at: bend }] : []), { i, isBend: false, at: point }]);
+
+// Whether the line goes through a point without a corner, into or out of a curve.
+function isSmooth(shapers, k) {
+    const [before, here, after] = [shapers[k - 1], shapers[k], shapers[k + 1]];
+    if (here.isBend || !before || !after || !(before.isBend || after.isBend)) return false;
+    const [[ax, ay], [bx, by]] = [metres(before.at, here.at), metres(here.at, after.at)];
+    if (!Math.hypot(ax, ay) || !Math.hypot(bx, by)) return false;
+    return Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) < SMOOTH_RAD;
+}
+
+// Where a bend goes for the line to go straight on from one place through a point. If it can, it
+// stays on the way from the next point (beyond, or null if there's a corner there or it's the
+// end) to where it was, so the line past that needn't change. But it can't get much nearer to its
+// point, or further away. Returns { at, settled: whether the line past it is as it was }, or null
+// if there's no direction to go in.
+function realigned(from, through, bend, beyond) {
+    const [dx, dy] = metres(from, through);
+    const length = Math.hypot(dx, dy);
+    if (!length) return null;
+    const [ux, uy] = [dx / length, dy / length];
+    const was = distance(through, bend);
+    let far = was;
+    let settled = true;
+    if (beyond) {
+        const [[fx, fy], [vx, vy]] = [metres(through, beyond), metres(beyond, bend)];
+        const long = Math.hypot(vx, vy);
+        // How much the line turns at the bend, as sines: now, and with the bend where it was.
+        // They meet as much further away as it turns less. Turning the other way, they'd have
+        // to meet behind, which is past infinitely far ahead.
+        const start = (fx * vy - fy * vx) / long;
+        const turned = start / was;
+        const turns = (ux * vy - uy * vx) / long * (turned < 0 ? -1 : 1);
+        const ease = Math.max(GENTLE - Math.abs(turned), 0); // or it would race off with hardly any turn
+        const further = turns + ease > 0 ? (Math.abs(turned) + ease) / (turns + ease) : Infinity;
+        far = was * Math.min(Math.max(further, MIN_REACH), MAX_REACH);
+        settled = Math.abs(turns * far - Math.abs(start)) < SETTLED_M;
+    }
+    return { at: moved(through, [ux * far, uy * far]), settled };
+}
+
+// The stops with one of their shapers (see shapersOf) somewhere else. Every other point stays
+// where it is. Where the line had no corner it still hasn't, if it can: the bends nearby move,
+// as few as will do. A bend next to a straight only moves in line with it. With alone, nothing
+// else moves and it goes anywhere.
+export function moveShaper(stops, i, isBend, to, alone = false) {
+    const shapers = shapersOf(stops);
+    const m = shapers.findIndex(s => s.i === i && s.isBend === isBend);
+    const now = shapers.map(({ at }) => at);
+    const smooth = shapers.map((_, k) => !alone && isSmooth(shapers, k));
+    now[m] = to;
+
+    // Puts right the bends one way along (step 1 or -1) from one that's moved.
+    const follow = (k, step) => {
+        while (smooth[k + step] && shapers[k + 2 * step].isBend) {
+            const [point, bend, beyond] = [k + step, k + 2 * step, k + 3 * step];
+            const found = realigned(now[k], now[point], shapers[bend].at, smooth[beyond] ? now[beyond] : null);
+            if (!found) return;
+            now[bend] = found.at;
+            if (found.settled) return;
+            k = bend;
+        }
+    };
+    const sides = [-1, 1];
+    if (isBend) {
+        const straights = sides.filter(step => smooth[m + step] && !shapers[m + 2 * step].isBend);
+        if (straights.length === 1) {
+            const [from, through] = [now[m + 2 * straights[0]], now[m + straights[0]]];
+            const [[dx, dy], [px, py]] = [metres(from, through), metres(through, to)];
+            const along = Math.max((px * dx + py * dy) / (dx * dx + dy * dy), MIN_AHEAD);
+            now[m] = between(from, through, 1 + along);
+        }
+        sides.forEach(step => follow(m, step));
+    } else if (smooth[m] && sides.every(step => shapers[m + step].isBend)) {
+        for (const step of sides) {
+            now[m + step] = now[m + step].map((v, axis) => v + to[axis] - shapers[m].at[axis]);
+            follow(m + step, step);
+        }
+    } else {
+        for (const step of sides) {
+            follow(m, step); // along a straight, to the curve it leads into
+            if (smooth[m] && !shapers[m + step].isBend) follow(m + step, -step);
+        }
+    }
+    const out = stops.map(({ point, bend }) => ({ point, bend }));
+    shapers.forEach((s, k) => {
+        if (now[k] !== s.at) out[s.i][s.isBend ? "bend" : "point"] = round(now[k]);
+    });
+    return out;
+}
+
+// The middle of the stretch to a stop from the one before.
+export function middleOf(stops, i) {
+    const [from, { point: to, bend }] = [stops[i - 1].point, stops[i]];
+    return bend ? between(between(from, bend, 0.5), between(bend, to, 0.5), 0.5) : between(from, to, 0.5);
+}
+// The stops with another in the middle of a stretch, which doesn't change its shape.
+export function withMiddle(stops, i) {
+    const [from, { point: to, bend }] = [stops[i - 1].point, stops[i]];
+    return [...stops.slice(0, i),
+        { point: round(middleOf(stops, i)), bend: bend && round(between(from, bend, 0.5)) },
+        { point: to, bend: bend && round(between(bend, to, 0.5)) },
+        ...stops.slice(i + 1)];
+}
+
+// The stops without one. Two curves become one, leaving and arriving the way they did if it can.
+export function withoutStop(stops, i) {
+    const left = stops.filter((_, k) => k !== i).map(({ point, bend }) => ({ point, bend }));
+    if (i === 0) left[0].bend = null;
+    if (i === 0 || i === stops.length - 1) return left;
+    const [from, here, next] = [stops[i - 1].point, stops[i], stops[i + 1]];
+    left[i].bend = here.bend && next.bend ? meeting(from, here.bend, next.point, next.bend) : here.bend || next.bend;
+    return left;
+}
+// Where the ways from a through b and from c through d meet, or halfway from b to d if they
+// don't, or it's a long way off.
+function meeting(a, b, c, d) {
+    const [[ux, uy], [vx, vy], [wx, wy]] = [metres(a, b), metres(c, d), metres(a, c)];
+    const cross = ux * vy - uy * vx;
+    const [s, t] = [(wx * vy - wy * vx) / cross, (wx * uy - wy * ux) / cross];
+    return round(s > 0 && t > 0 && s < 10 && t < 10 ? between(a, b, s) : between(b, d, 0.5));
+}

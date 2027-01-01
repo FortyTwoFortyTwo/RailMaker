@@ -114,6 +114,8 @@ html, body { height: 100%; margin: 0; }
 .edit-handle { border: 2px solid #0077b6; border-radius: 50%; background: #fff; cursor: move; }
 .edit-handle-end { background: #ffe14d; }
 .edit-handle-new { opacity: 0.55; }
+.edit-handle-bend { border-color: #555; border-radius: 2px; }
+.edit-dragging .edit-handle-new:not(.leaflet-drag-target) { visibility: hidden; }
 /* The right-click menu */
 .edit-menu { position: absolute; z-index: 1100; padding: 4px; cursor: default; }
 .edit-menu button {
