@@ -65,9 +65,77 @@ Commands run through `manage.py` use debug mode unless `DEBUG` is set in the env
 
 ## Changing the railways
 
-**Edit railways**, on the map, lets anyone change the lines: click one (or, zoomed out, a whole route section) and change its speed, electrification, number of tracks, status, operator and so on, or remove it. Picking a single track shows its points, to drag, add to or take out, and the bends of any curves drawn in it. A station picked can be dragged, and lines drawn or changed to meet it go with it. Right-clicking a point of a line deletes it, or splits the line into two there. Where two lines meet at an angle, or a line has a corner, it can have the curves either side go smoothly into each other instead, without moving or adding any points. A line's ends snap to each other to make a loop, which can have its corner taken out the same way, and stays a loop when it's dragged, unless Alt is held. **Continue line** carries on the way the line picked is going, from the point clicked last or either end, or the way the lines at the station picked go: from the end of a line it's made longer, and from anywhere else, or where another goes on already, it's a new line. Del removes the point clicked last, or else all that's picked. **Height profile** shows the height of the ground along the line picked, or the longest stretch of several that meet, with where it's steeper than 1 in 100 and 1 in 40 marked. For a line that's been drawn, moved or is being fitted to the terrain, it shows the best height for its track instead, never steeper than the gradient chosen there, and where that needs cuttings, tunnels, embankments or viaducts. **Fit to terrain**, also in the menu for right-clicking a line, looks for an easier way for a single line: one that needs less digging, tunnelling and building up to keep to a gradient, with curves its speed allows, no further from where it is than you choose (shaded on the map: drag its edge to change it), and around the sea and lakes. Its stations, junctions and ends stay where they are, though it can go through a station at another angle. It's shown on the map, compared with the line now, before it's used. It knows nothing of towns, roads or rivers, and what it takes to build is only a rough guide. New lines can be drawn, in curves (click the start, where it bends towards and where it goes through, then how curvy it is next, carrying on the way it was going, where that goes through, and so on) or straight, and stations added, changed, moved and removed; places snap to lines nearby, and a line's points to stations, unless Alt is held. Right-clicking the map gives a menu of the same things for that spot, and dragging with the right button picks all the tracks and stations in a box. **New** starts another project, either with the existing railways or from scratch, without any lines or stations. **Delete everything** empties the one that's open. Either way, the existing railways can be brought back. The changes are a project, drawn over the OpenStreetMap data, which is never modified. **Download** saves it as a `.railmaker.json` file, and **Upload** (or dropping the file on the map) opens it again. Nothing is stored on the server; the browser keeps a backup copy, so a reload brings it back.
+**Edit railways**, on the map, opens a panel for changing lines and stations. Changes are kept as a project, drawn over the OpenStreetMap data, which is never modified.
 
-It's all in the browser, in `static/public/js/editing/`: `project.js` has the file's format and checks it, `project-lines.js` works out the route sections and overview from the changed tracks, `parallel-tracks.js` draws as many tracks as a route is given (zoomed in), `edit-shapes.js` draws and moves things on the map, `curves.js` works out the curves, `geometry.js` has the measuring they share, `edit-menu.js` is the right-click menu, `box-select.js` the box, `profile.js` works out the height profile, `profile-panel.js` draws it, `survey.js` says what the ground is like, `terrain-route.js` finds an easier way through it, `fit-panel.js` shows that and `fit-limits.js` how far it can go, and `edit-panel.js` is the panel. Map data built before this needs `build_railways` run again for changes to show when zoomed out.
+### Picking and changing
+
+- **Click** a line to pick it, or a whole route section when zoomed out. Drag a box with the right mouse button to pick everything in it.
+- Change its speed, electrification, number of tracks, status, operator and so on, or remove it.
+- **Right-click** the map for a menu of what can be done at that spot.
+- **Del** removes the point clicked last, or else everything picked.
+
+### Drawing
+
+- **Curved lines:** click the start, where it bends towards, then where it goes through. After that, take turns between how curvy the next bend is and where it goes through. Each curve carries straight on from the last.
+- **Straight lines:** each click is a point.
+- **Continue line** carries on from the point clicked last, either end, or a station. From the end of a line it makes it longer, unless another line already goes on from there. Anywhere else, it starts a new line.
+- **Stations** can be added, changed, moved and removed. Lines drawn or changed to meet a station move with it.
+
+### Shaping a line
+
+Picking a single track shows its points and the bends of its curves, to drag. Drag a faint point to add one. Right-click a point to:
+
+- delete it
+- split the line in two there
+- join the curves smoothly, where two lines meet at an angle or a line has a corner (no points are moved or added)
+
+Points snap to stations, and ends to other lines. A line's two ends also snap together to make a loop, which stays closed when dragged. Hold **Alt** to stop snapping, or to pull a loop open.
+
+### Height profile
+
+Shows the height of the ground along the line picked, or the longest stretch of several that meet, and marks where it's steeper than 1 in 100 and 1 in 40.
+
+For a line that's been drawn, moved or is being fitted to the terrain, it shows the best height for the track too, and where that needs cuttings, tunnels, embankments or viaducts.
+
+### Fit to terrain
+
+Looks for a route for a single line that's easier to build, and compares it with the line now before you use it.
+
+- It needs less digging, tunnelling and building up to keep to the gradient you choose, and avoids the sea and lakes.
+- Curves suit the line's speed, where there's room.
+- It stays within the distance you choose, shaded on the map. Drag the edge of the shading to change it.
+- Ends, stations and junctions stay where they are, but it can go through a station at a different angle.
+- It doesn't know about towns, roads or rivers, and how hard a route is to build is only a rough guide.
+
+### Projects
+
+- **New** starts another project, with the existing railways or from scratch.
+- **Delete everything** empties the open project. The existing railways can be brought back.
+- **Download** saves it as a `.railmaker.json` file. **Upload**, or dropping the file on the map, opens it again.
+
+Nothing is stored on the server. The browser keeps a backup copy, so a reload brings the project back.
+
+### Code
+
+It all runs in the browser, from `static/public/js/editing/`:
+
+| File | What it does |
+|---|---|
+| `edit-panel.js` | The panel, and what its buttons and menus do |
+| `edit-shapes.js` | Drawing and moving things on the map |
+| `edit-menu.js` | The right-click menu |
+| `box-select.js` | Picking with a box |
+| `project.js` | The project file's format, and checking it |
+| `project-lines.js` | Route sections and the overview, from the changed tracks |
+| `parallel-tracks.js` | Drawing as many tracks as a route is given, when zoomed in |
+| `curves.js` | Curves, smooth joins and loops |
+| `geometry.js` | Measuring, shared by the others |
+| `survey.js` | The height of the ground, and where there's water |
+| `profile.js`, `profile-panel.js` | Working out the height profile, and drawing it |
+| `terrain-route.js` | Finding an easier route through the terrain |
+| `fit-panel.js`, `fit-limits.js` | Showing that route, and how far it can go |
+
+If the map data was built before editing was added, run `build_railways` again for changes to show when zoomed out.
 
 ## Environment variables
 
