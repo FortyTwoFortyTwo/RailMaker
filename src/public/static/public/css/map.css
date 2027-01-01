@@ -98,6 +98,7 @@ html, body { height: 100%; margin: 0; }
 .edit-buttons { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .edit-field { display: grid; grid-template-columns: 95px 1fr; align-items: center; gap: 6px; margin: 3px 0; font-size: 12px; }
 .edit-field .form-select, .edit-field .form-control { min-width: 0; padding-top: 1px; padding-bottom: 1px; font-size: 12px; }
+.edit-type { margin-top: 8px; font-weight: 600; font-size: 12px; }
 .edit-field-changed label { font-weight: 600; }
 .edit-message { margin: 6px 0; padding: 4px 6px; border-radius: 4px; background: #fff3cd; font-size: 12px; }
 .edit-list { max-height: 150px; overflow-y: auto; }
@@ -117,6 +118,8 @@ html, body { height: 100%; margin: 0; }
 .edit-handle-bend { border-color: #555; border-radius: 2px; }
 .edit-handle-chosen { border-color: #222; background: #ff7b00; }
 .edit-dragging .edit-handle-new:not(.leaflet-drag-target) { visibility: hidden; }
+/* The box dragged to pick what it touches */
+.edit-box { position: absolute; z-index: 900; border: 1px solid #0077b6; background: rgba(0, 183, 255, 0.15); pointer-events: none; }
 /* The right-click menu */
 .edit-menu { position: absolute; z-index: 1100; padding: 4px; cursor: default; }
 .edit-menu button {

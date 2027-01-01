@@ -3,9 +3,11 @@
 // in the browser too as a backup. Nothing here needs the map.
 //
 // The file is JSON:
-//   format, version   "railmaker-project" and FILE_VERSION
+//   format, version   "railmaker-project" and FILE_VERSION, or 1 if it isn't blank
 //   name, saved       the project's name, and when it was downloaded
 //   map_source        the map data it was made on, from index.json
+//   blank             true if it's started from scratch, without the map's own railways: then
+//                     everything in it is added
 //   changes           [{ type, id, action, properties, coordinates, original }, ...], where
 //     type        "line" or "station" (or another place, such as a signal box)
 //     id          a line's OSM way id, a station's as in stations.geojson ("n123", "w123"), or
@@ -23,7 +25,7 @@
 import { lineThrough } from "./curves.js";
 
 const FORMAT = "railmaker-project";
-const FILE_VERSION = 1;
+const FILE_VERSION = 2; // 1 had no blank
 const FILE_EXTENSION = ".railmaker.json";
 const BACKUP_KEY = "railmaker.project";
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -177,7 +179,7 @@ function readChange(change, n, categories) {
     return out;
 }
 
-// { name, changes: Map of id -> change } from a project file's text. Throws a ProjectError,
+// { name, blank, changes: Map of id -> change } from a project file's text. Throws a ProjectError,
 // whose message is for the user, if it isn't a good one.
 export function readProject(text, categories) {
     check(text.length <= MAX_FILE_BYTES, "That file is too big to be a project.");
@@ -187,18 +189,21 @@ export function readProject(text, categories) {
     check(Number.isInteger(data.version) && data.version >= 1, "That project file has no valid version.");
     check(data.version <= FILE_VERSION, "That project was made with a newer version of RailMaker.");
     check(Array.isArray(data.changes), "That project file has no list of changes.");
+    const blank = data.blank === true;
     const changes = new Map();
     data.changes.forEach((c, i) => {
         const change = readChange(c, i + 1, categories);
+        check(!blank || change.action === "add", `Change ${i + 1} is to a railway that project doesn't have.`);
         check(!changes.has(change.id), `${change.id} is in that project twice.`);
         changes.set(change.id, change);
     });
-    return { name: cleanName(data.name), changes };
+    return { name: cleanName(data.name), blank, changes };
 }
 
-export function writeProject({ name, changes }, mapSource) {
+export function writeProject({ name, blank, changes }, mapSource) {
     return JSON.stringify({
-        format: FORMAT, version: FILE_VERSION, name, saved: new Date().toISOString(), map_source: mapSource,
+        format: FORMAT, version: blank ? FILE_VERSION : 1, name, saved: new Date().toISOString(), map_source: mapSource,
+        ...(blank ? { blank } : {}),
         changes: [...changes.values()].map(({ type, id, action, properties, coordinates, stops, original }) =>
             ({ type, id, action, ...(action === "remove" ? {} : { properties, coordinates, stops }), original })),
     });
@@ -209,22 +214,22 @@ export const fileName = name => `${name.replace(/[^\p{L}\p{N} _-]+/gu, "").trim(
 export const MAX_BYTES = MAX_FILE_BYTES;
 
 // -------------------------------------------------------------- the open project
-// The project open on the page. Each change makes a new Map, so undoing is going back to an
-// earlier one. Calls onChange after anything about it changes.
+// The project open on the page: its changes, and whether it's blank (without the map's own
+// railways). Each change makes a new Map, so undoing is going back to an earlier one. Calls onChange after anything about it changes.
 export class Project {
     constructor(categories, mapSource, onChange) {
         Object.assign(this, { categories, mapSource, onChange });
-        this.reset(UNTITLED, new Map());
+        this.reset({ name: UNTITLED, changes: new Map() });
         this.restore();
     }
 
-    reset(name, changes, downloaded = true) {
-        Object.assign(this, { name, changes, downloaded, past: [], future: [] });
+    reset({ name, changes, blank = false }, downloaded = true) {
+        Object.assign(this, { name, changes, blank, downloaded, past: [], future: [] });
     }
 
     // Opens one in place of this.
-    open({ name, changes }) {
-        this.reset(name, changes);
+    open(opened) {
+        this.reset(opened);
         this.changed();
     }
     clear() {
@@ -235,26 +240,29 @@ export class Project {
         name = cleanName(name);
         if (name !== this.name) {
             this.name = name;
-            this.downloaded = this.downloaded && !this.changes.size;
+            this.downloaded = this.downloaded && !this.changes.size && !this.blank;
         }
         this.changed();
     }
 
     // Takes a Map of every change as it is now.
-    update(changes) {
-        this.past.push(this.changes);
+    update(changes, blank = this.blank) {
+        this.past.push(this.state());
         if (this.past.length > MAX_UNDO) this.past.shift();
         this.future = [];
-        this.changes = changes;
+        Object.assign(this, { changes, blank });
         this.downloaded = false;
         this.changed();
+    }
+    state() {
+        return { changes: this.changes, blank: this.blank };
     }
     undo() { this.step(this.past, this.future); }
     redo() { this.step(this.future, this.past); }
     step(from, to) {
         if (!from.length) return;
-        to.push(this.changes);
-        this.changes = from.pop();
+        to.push(this.state());
+        Object.assign(this, from.pop());
         this.downloaded = false;
         this.changed();
     }
@@ -288,8 +296,7 @@ export class Project {
         try {
             const saved = JSON.parse(localStorage.getItem(BACKUP_KEY));
             if (!saved) return;
-            const { name, changes } = readProject(saved.project, this.categories);
-            this.reset(name, changes, saved.downloaded === true);
+            this.reset(readProject(saved.project, this.categories), saved.downloaded === true);
         } catch (e) {
             console.error("Couldn't restore the project kept in this browser:", e);
         }

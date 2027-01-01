@@ -7,6 +7,7 @@ import {
     CRS_PATTERN, MAX_BYTES, NEW_LINE, NUMBER_RANGES, Project, changedProperties, coordinatesNow, editableProps, fileName,
     newId, newStation, propertiesNow, readProject, shapeOf, stopsNow, withProperty,
 } from "./project.js";
+import { onBox } from "./box-select.js";
 import { justDismissed, openMenu } from "./edit-menu.js";
 import * as railways from "../railways/railways.js";
 import * as shapes from "./edit-shapes.js";
@@ -22,7 +23,7 @@ const TEXT_LENGTHS = { name: 200, crs: 3 };
 let index = null;
 let project = null;
 let open = false;
-// What's picked, all lines or all stations: id -> { type, properties, coordinates }, as it was
+// What's picked, lines and stations: id -> { type, properties, coordinates }, as it was
 // before any change. (For one added, as it was when picked.)
 let picked = new Map();
 let using = null; // the tool in use: "line", "station" or "move" (for as long as just one is picked)
@@ -67,15 +68,17 @@ const nowOf = (id, { properties, coordinates }) => {
     const change = project.changes.get(id);
     return change ? { properties: propertiesNow(change), coordinates: coordinatesNow(change) } : { properties, coordinates };
 };
-const pickedType = () => picked.size ? [...picked.values()][0].type : null;
+const ofType = type => new Map([...picked].filter(([, one]) => one.type === type));
+const TYPES = ["line", "station"];
 const NOUNS = { line: "track", station: "station" };
 const unnamed = type => type === "station" ? "Unnamed station" : "Unnamed line";
 
-function fieldHtml(prop, lines) {
+// A field for a property of some lines, or some stations.
+function fieldHtml(type, prop, lines) {
     const values = new Set(lines.map(([id, line]) => nowOf(id, line).properties[prop] ?? null));
     const value = values.size === 1 ? [...values][0] : VARIOUS;
     const isChanged = lines.some(([id]) => prop in editsOf(id));
-    const attrs = `id="edit-${prop}" data-prop="${prop}" data-key="field-${prop}"`;
+    const attrs = `id="edit-${type}-${prop}" data-type="${type}" data-prop="${prop}" data-key="field-${type}-${prop}"`;
     let input;
     if (TEXT_LENGTHS[prop] || NUMBER_RANGES[prop]) {
         const [min, max] = NUMBER_RANGES[prop] || [];
@@ -95,7 +98,7 @@ function fieldHtml(prop, lines) {
         }
         input = `<select class="form-select form-select-sm" ${attrs}>${choices.join("")}</select>`;
     }
-    return `<div class="edit-field${isChanged ? " edit-field-changed" : ""}"><label for="edit-${prop}">${labelOf(prop)}</label>${input}</div>`;
+    return `<div class="edit-field${isChanged ? " edit-field-changed" : ""}"><label for="edit-${type}-${prop}">${labelOf(prop)}</label>${input}</div>`;
 }
 
 const LINE_HINTS = {
@@ -119,9 +122,9 @@ function toolHtml() {
 }
 
 // How to move what's picked.
-function movingHint(type, there) {
-    if (there.length > 1) return type === "station" ? "Pick just one station to move it." : "Pick a single track to see its points.";
-    if (type === "station") return "Drag the station to move it. It snaps to a line nearby, unless you hold Alt.";
+function movingHint(there) {
+    if (there.length > 1) return "Pick a single track to move its points, or a single station to move it.";
+    if (there[0][1].type === "station") return "Drag the station to move it. It snaps to a line nearby, unless you hold Alt.";
     if (crowded) return "Zoom in to see this line's points.";
     const { stops } = project.changes.get(there[0][0]) || {};
     return "Drag a point to move it, or a faint one to add a point. Right-click a point to take it out, or click it " +
@@ -132,21 +135,32 @@ function movingHint(type, there) {
 
 function pickedHtml() {
     if (!picked.size) {
-        return `<div class="edit-buttons">` + button("drawLine", "fa-pen", "Draw line") + button("addStation", "fa-plus", "Add station") + `</div>` +
-            `<div class="legend-note">Click a line or station to change it, and Shift+click to pick more. Right-click the map for a menu. ` +
+        const isEmpty = project.blank && !project.changes.size;
+        return `<div class="edit-buttons">` + button("drawLine", "fa-pen", "Draw line") + button("addStation", "fa-plus", "Add station") +
+            (isEmpty ? "" : button("removeAll", "fa-trash", "Delete everything", { style: "outline-danger" })) + `</div>` +
+            (!project.blank ? "" : `<div class="legend-note">Started from scratch, without the existing railways.</div>` +
+                `<div class="edit-buttons">` + button("bringBack", "fa-rotate-left", "Bring them back") + `</div>`) +
+            `<div class="legend-note">Click a line or station to change it, and Shift+click to pick more. ` +
+            `Drag a box with the right mouse button to pick all it touches, or right-click the map for a menu. ` +
             `Zoomed out, a line is a whole route section; zoom in for a single track.</div>`;
     }
     const lines = [...picked];
-    const type = pickedType();
     const there = lines.filter(([id]) => !isRemoved(id));
-    const names = new Set(lines.map(([id, line]) => nowOf(id, line).properties.name || unnamed(type)));
+    const names = new Set(lines.map(([id, line]) => nowOf(id, line).properties.name || unnamed(line.type)));
     const title = names.size === 1 ? escapeHtml([...names][0]) : count(names.size, "different name");
+    const types = TYPES.filter(type => ofType(type).size);
+    const counts = types.map(type => count(ofType(type).size, NOUNS[type])).join(" and ");
+    // The fields of each type, under a heading if there are both.
+    const fields = type => {
+        const ones = there.filter(([, one]) => one.type === type);
+        return !ones.length ? "" : (types.length > 1 ? `<div class="edit-type">${count(ones.length, NOUNS[type])}</div>` : "") +
+            editableProps(type, index.categories).map(prop => fieldHtml(type, prop, ones)).join("");
+    };
     return `<div class="legend-title">${title}</div>` +
-        `<div class="legend-subtitle">${count(lines.length, NOUNS[type])} picked${there.length < lines.length ? `, ${fmt.format(lines.length - there.length)} removed` : ""}</div>` +
-        (!there.length ? "" : `<div class="legend-note">${movingHint(type, there)}</div>` +
-            editableProps(type, index.categories).map(prop => fieldHtml(prop, there)).join("")) +
+        `<div class="legend-subtitle">${counts} picked${there.length < lines.length ? `, ${fmt.format(lines.length - there.length)} removed` : ""}</div>` +
+        (!there.length ? "" : `<div class="legend-note">${movingHint(there)}</div>` + types.map(fields).join("")) +
         `<div class="edit-buttons">` +
-        (type === "line" ? button("route", "fa-route", "Whole section", { title: "Pick every track of this route section" }) : "") +
+        (types.includes("line") ? button("route", "fa-route", "Whole section", { title: "Pick every track of this route section" }) : "") +
         (there.length ? button("remove", "fa-trash", "Remove", { style: "outline-danger", title: "Remove (Del)" }) : "") +
         (lines.some(([id]) => project.changes.has(id) && !isAdded(id)) ? button("original", "fa-rotate-left", "Back to original") : "") +
         button("unpick", "fa-xmark", "Done") + `</div>`;
@@ -178,12 +192,12 @@ function notesHtml() {
     if (missing.length) {
         notes.push(`${count(missing.length, "change")} ${missing.length === 1 ? "is" : "are"} to something this map data doesn't have any more, so shown as saved.`);
     }
-    if (!index.overview_ids && project.changes.size) {
+    if (!index.overview_ids && project.changes.size && !project.blank) {
         notes.push("Changes only show zoomed in, until the map data is rebuilt.");
     }
     const html = notes.map(note => `<div class="edit-message" role="status">${note}</div>`).join("");
     return !question ? html : html + `<div class="edit-message" role="alert">${escapeHtml(question.text)}<div class="edit-buttons">` +
-        button("download", "fa-download", "Download") + button("yes", "fa-check", question.yes, { style: "danger" }) +
+        (project.downloaded ? "" : button("download", "fa-download", "Download")) + button("yes", "fa-check", question.yes, { style: "danger" }) +
         button("no", "fa-xmark", "Cancel") + `</div></div>`;
 }
 
@@ -260,11 +274,13 @@ function refresh() {
 
 // ------------------------------------------------------------- changing things
 function projectChanged() {
-    // Undoing can take away one that was added.
-    for (const id of picked.keys()) if (String(id).startsWith("new-") && !project.changes.has(id)) picked.delete(id);
+    // Undoing can take away one that was added, or the map's own.
+    for (const id of picked.keys()) {
+        if ((project.blank || String(id).startsWith("new-")) && !project.changes.has(id)) picked.delete(id);
+    }
     if (using === "move" && !movedHere) startMoving(); // undone, say: put the handles where it is now
     refresh();
-    railways.showChanges(project.changes).then(ids => {
+    railways.showChanges(project.changes, project.blank).then(ids => {
         if (ids === null || ids.join() === missing.join()) return;
         missing = ids;
         render();
@@ -276,17 +292,18 @@ function failed(err) {
     render();
 }
 
-async function setProperty(prop, value) {
-    let lines = picked;
+// Gives the lines picked, or the stations, a value.
+async function setProperty(type, prop, value) {
+    let lines = ofType(type);
     if (prop === "route_tracks") {
         try {
-            lines = new Map([...await givenTracksWith(picked), ...picked]);
+            lines = new Map([...await givenTracksWith(lines), ...lines]);
         } catch (err) {
             return failed(err);
         }
     }
     const changes = new Map(project.changes);
-    for (const [id, { type, ...original }] of lines) {
+    for (const [id, { type: _, ...original }] of lines) {
         if (isRemoved(id)) continue;
         const change = project.changes.get(id);
         if (isAdded(id)) {
@@ -354,9 +371,9 @@ function stopTool() {
     crowded = false;
 }
 
-// Reads a field the user has changed, and gives its value to the lines picked.
+// Reads a field the user has changed, and gives its value to what it's for.
 function fieldChanged(input) {
-    const { prop } = input.dataset;
+    const { type, prop } = input.dataset;
     const text = input.value.trim();
     message = "";
     if (NUMBER_RANGES[prop]) {
@@ -366,13 +383,13 @@ function fieldChanged(input) {
             message = `${labelOf(prop)} must be a whole number from ${min} to ${max}.`;
             return render();
         }
-        return setProperty(prop, text ? n : null);
+        return setProperty(type, prop, text ? n : null);
     }
     if (prop === "crs" && text && !CRS_PATTERN.test(text.toUpperCase())) {
         message = "A station code is three letters.";
         return render();
     }
-    setProperty(prop, (prop === "crs" ? text.toUpperCase() : text) || null);
+    setProperty(type, prop, (prop === "crs" ? text.toUpperCase() : text) || null);
 }
 
 function download() {
@@ -429,52 +446,65 @@ function goTo(shapesToShow) {
 const before = change => ({
     type: change.type, ...(change.original || { properties: change.properties, coordinates: change.coordinates }),
 });
-// The lines with some ids, as they were: from the project if it's changed them, or the map.
-async function linesOf(ids) {
-    const found = await railways.originalLines(ids.filter(id => !project.changes.has(id)));
+// The lines or stations with some ids, as they were: from the project if it's changed them, or
+// the map.
+async function originalsOf(ids, type) {
+    const unchanged = ids.filter(id => !project.changes.has(id));
+    const found = await (type === "line" ? railways.originalLines(unchanged) : railways.originalStations(unchanged));
     const out = new Map();
     for (const id of ids) {
         const change = project.changes.get(id);
         const f = found.get(id);
         if (change) out.set(id, before(change));
-        else if (f) out.set(id, { type: "line", properties: f.properties, coordinates: f.geometry.coordinates });
+        else if (f) out.set(id, { type, properties: f.properties, coordinates: f.geometry.coordinates });
     }
     return out;
 }
-async function stationOf(id) {
-    const change = project.changes.get(id);
-    if (change) return new Map([[id, before(change)]]);
-    const f = await railways.originalStation(id);
-    return new Map(f ? [[id, { type: "station", properties: f.properties, coordinates: f.geometry.coordinates }]] : []);
-}
 
 // Picks the station or lines under a click; with Shift or Ctrl, adds them to those picked, or
-// takes them out if they all are already. Lines and stations aren't picked together.
+// takes them out if they all are already.
+const isAdding = e => e.shiftKey || e.ctrlKey || e.metaKey;
 async function pick(e) {
-    const adding = e.originalEvent.shiftKey || e.originalEvent.ctrlKey || e.originalEvent.metaKey;
     const thisPick = ++picking;
-    const { ids, type } = await whatIsAt(e);
-    if (thisPick === picking) await pickThese(ids, type, adding);
+    const found = await whatIsAt(e);
+    if (thisPick === picking) await pickThese(found, isAdding(e.originalEvent));
 }
-// The station or lines at a place on the map: { ids (null for none), type }.
+// Picks all that's in a box dragged on the map, the same way.
+async function pickBox(corners, e) {
+    leaveField();
+    const thisPick = ++picking;
+    const found = await railways.allIn(corners.map(corner => map.containerPointToLatLng(corner)));
+    if (thisPick !== picking) return;
+    if (!open) {
+        if (!hasAny(found)) return;
+        ACTIONS.toggle();
+    }
+    if (!await pickThese(found, isAdding(e)) || map.getZoom() >= index.detail_min_zoom) return;
+    message = "Only stations were picked. Zoom in further to pick lines too.";
+    render();
+}
+const hasAny = ids => TYPES.some(type => ids[type].length);
+// The ids of the station or lines at a place on the map, by type.
 async function whatIsAt(e) {
     const station = railways.stationAt(e);
-    return station === null ? { ids: await railways.tracksAt(e), type: "line" } : { ids: [station], type: "station" };
+    return station === null ? { line: await railways.tracksAt(e), station: [] } : { line: [], station: [station] };
 }
-// Resolves with whether they were: not if something else has been picked meanwhile.
-async function pickThese(ids, type, adding = false) {
+// Picks some lines and stations, given their ids by type. Resolves with whether they were: not if
+// there are none, or something else has been picked meanwhile.
+async function pickThese(ids, adding = false) {
     const thisPick = ++picking;
     message = "";
-    if (!ids) {
+    if (!hasAny(ids)) {
         if (!adding) picked = new Map();
         if (map.getZoom() < index.detail_min_zoom) message = "Zoom in further to pick a line.";
         refresh();
         return false;
     }
-    const found = type === "line" ? await linesOf(ids) : await stationOf(ids[0]);
+    const ofEach = await Promise.all(TYPES.map(type => originalsOf(ids[type], type)));
+    const found = new Map(ofEach.flatMap(ones => [...ones]));
     if (thisPick !== picking) return false;
-    if (!adding || pickedType() !== type) picked = found;
-    else if (ids.every(id => picked.has(id))) ids.forEach(id => picked.delete(id));
+    if (!adding) picked = found;
+    else if ([...found.keys()].every(id => picked.has(id))) found.forEach((_, id) => picked.delete(id));
     else found.forEach((one, id) => picked.set(id, one));
     refresh();
     return true;
@@ -509,7 +539,7 @@ async function openMenuAt(e) {
         ]);
     }
     const thisPick = ++picking;
-    const { ids, type } = await whatIsAt(e);
+    const found = await whatIsAt(e);
     if (thisPick !== picking) return;
     const opened = go => () => {
         if (!open) ACTIONS.toggle();
@@ -518,10 +548,10 @@ async function openMenuAt(e) {
     };
     // Picks what's there, then does something with it.
     const withIt = (icon, label, go = () => {}) =>
-        ({ icon, label, go: opened(() => pickThese(ids, type).then(done => { if (done) go(); }).catch(failed)) });
-    const one = type === "station" ? "station" : ids && ids.length > 1 ? "route section" : "track";
+        ({ icon, label, go: opened(() => pickThese(found).then(done => { if (done) go(); }).catch(failed)) });
+    const one = found.station.length ? "station" : found.line.length > 1 ? "route section" : "track";
     openMenu(e.containerPoint, [
-        ...(!ids ? [] : [
+        ...(!hasAny(found) ? [] : [
             withIt("fa-pen", `Change this ${one}`),
             withIt("fa-trash", `Remove this ${one}`, ACTIONS.remove),
             null,
@@ -554,6 +584,20 @@ const ACTIONS = {
         picked = new Map();
         project.clear();
     }),
+    // Starts from scratch: takes out the map's own railways, and all that's been changed.
+    removeAll() {
+        question = {
+            text: "Delete every railway and station, with any changes you've made, and start from scratch?", yes: "Delete everything",
+            go() {
+                stopTool();
+                picking++;
+                picked = new Map();
+                project.update(new Map(), true);
+            },
+        };
+        render();
+    },
+    bringBack: () => project.update(new Map(project.changes), false),
     yes() {
         const { go } = question;
         question = null;
@@ -632,8 +676,8 @@ const ACTIONS = {
     },
     async route() {
         const thisPick = ++picking;
-        const ids = await railways.routeOf([...picked].map(([id, { coordinates }]) => ({ id, coordinates })));
-        const lines = await linesOf(ids);
+        const ids = await railways.routeOf([...ofType("line")].map(([id, { coordinates }]) => ({ id, coordinates })));
+        const lines = await originalsOf(ids, "line");
         if (thisPick !== picking) return;
         lines.forEach((line, id) => picked.set(id, line));
         refresh();
@@ -669,6 +713,7 @@ function listen() {
         if (open && e.originalEvent.target.isConnected && !justDismissed()) mapClicked(e);
     });
     map.on("contextmenu", e => openMenuAt(e).catch(failed));
+    onBox(() => using === null || using === "move", (corners, e) => pickBox(corners, e).catch(failed));
     document.addEventListener("keydown", e => {
         if (!open || e.target.matches("input[type=text], input[type=number]")) return;
         const inList = e.target.matches("select"); // which has its own use for some keys
@@ -719,6 +764,6 @@ export function addEditPanel() {
         control.addTo(map);
         listen();
         render();
-        if (project.changes.size) projectChanged();
+        if (project.changes.size || project.blank) projectChanged();
     }).catch(err => console.error(err)); // the railways' own panel says so
 }
