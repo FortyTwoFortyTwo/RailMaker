@@ -14,7 +14,11 @@ const MIDPOINT_MIN_PX = 36;    // stretches shorter than this on screen have no 
 const STYLE = { color: "#00b7ff", weight: 4, smoothFactor: 0, interactive: false }; // curves as they are, not simplified
 const GUIDE_STYLE = { ...STYLE, color: "#555", weight: 1, dashArray: "2 4" };
 
-let tool = null; // { stop, click, and optionally undo, finish, modeChanged }, the one in use
+// The one in use: { stop, click, and optionally undo, finish, modeChanged, deletePoint }.
+let tool = null;
+// The point or bend of a line clicked last, for deletePoint: { id: the line's, i, isBend }. It's
+// kept while the same line's handles are put back, after undoing say.
+let chosen = null;
 
 export const click = e => tool.click(e);
 // Takes the last click back out of a line being drawn. Returns whether there's one being drawn.
@@ -24,7 +28,14 @@ export function undoPoint() {
     return true;
 }
 export const finish = () => { if (tool && tool.finish) tool.finish(); };
+// Takes out the point chosen, or brings it into view if it isn't. Returns false if the line can't
+// do without it, or null if none is chosen.
+export const deletePoint = () => tool && tool.deletePoint ? tool.deletePoint() : null;
 export function stop() {
+    chosen = null;
+    endTool();
+}
+function endTool() {
     if (!tool) return;
     const { stop: end } = tool;
     tool = null;
@@ -66,7 +77,7 @@ export function setCurved(on) {
 // after each, and done(its stops: see lineThrough) at the end. start is its first point, if it
 // has one already.
 export function drawLine({ start, changed, done }) {
-    stop();
+    endTool();
     const stops = start ? [{ point: start, bend: null }] : []; // see lineThrough
     let bend = null; // one still without the point after it
     let bendClick = null; // and where the click for it was
@@ -166,7 +177,7 @@ export function drawLine({ start, changed, done }) {
 // Waits for a click for where a new station goes, then calls done(point, line: the properties
 // of the line it's on, or null).
 export function placeStation({ done }) {
-    stop();
+    endTool();
     const ring = snapRing();
     const move = e => ring.show(placeAt(e.latlng, { event: e.originalEvent }));
     map.on("mousemove", move);
@@ -190,12 +201,12 @@ const handle = (point, className, title) => L.marker(toLatLng(point), {
 });
 
 // Puts a handle on each point of a line in view, and on each of its curves' bends: dragging one
-// moves it, dragging one between two points adds a point there, and right-clicking one takes it
-// out. Its ends snap to other lines. Smooth joins stay smooth, unless Alt is held. stops is as
-// for lineThrough. Calls changed(stops) after each, and crowded(whether there are too many in
-// view for handles).
+// moves it, dragging one between two points adds a point there, and right-clicking one, or
+// clicking it and then deletePoint(), takes it out. Its ends snap to other lines. Smooth joins
+// stay smooth, unless Alt is held. line is its stops: see lineThrough. Calls changed(stops) after
+// each, and crowded(whether there are too many in view for handles).
 export function moveLine(id, line, { changed, crowded }) {
-    stop();
+    endTool();
     let stops = line;
     const handles = L.layerGroup().addTo(map);
     const preview = L.polyline([], STYLE).addTo(map);
@@ -208,12 +219,26 @@ export function moveLine(id, line, { changed, crowded }) {
         changed(stops);
         draw();
     };
+    const isChosen = ({ i, isBend }) => chosen !== null && chosen.i === i && chosen.isBend === isBend;
+    const choose = (i, isBend) => {
+        chosen = { id, i, isBend };
+        markers.forEach(one => one.marker.getElement().classList.toggle("edit-handle-chosen", isChosen(one)));
+    };
+    // Takes out a point, or makes the stretch a bend is for straight, and then has next chosen.
+    // Returns whether it could.
+    const takeOut = (i, isBend, next = null) => {
+        if (!isBend && stops.length <= 2) return false;
+        chosen = next;
+        update(isBend ? stops.map((s, k) => k === i ? { ...s, bend: null } : s) : withoutStop(stops, i));
+        return true;
+    };
     // Lines from each bend to the two points it's between.
     const guide = now => guides.setLatLngs(now.flatMap(({ point, bend }, i) =>
         i && bend ? [[now[i - 1].point, bend, point].map(toLatLng)] : []));
-    // A handle that puts its place into the line: at(point, alone) is its stops with it there.
-    function add(point, className, title, snaps, at) {
-        const marker = handle(point, className, title);
+    // A handle for one of the line's shapers (see shapersOf), { i, isBend }, or one it'll have
+    // once it's dragged. movedTo(point, alone) is the line's stops with it there.
+    function add(at, { i, isBend }, { className, title, snaps = false }, movedTo) {
+        const marker = handle(at, className, title);
         let last = null;
         marker.on("dragstart", () => {
             dragging = true;
@@ -221,7 +246,7 @@ export function moveLine(id, line, { changed, crowded }) {
         });
         marker.on("drag", e => {
             const place = placeAt(marker.getLatLng(), { event: e.originalEvent, except: id, snaps });
-            last = at(place.point, Boolean(e.originalEvent && e.originalEvent.altKey));
+            last = movedTo(place.point, Boolean(e.originalEvent && e.originalEvent.altKey));
             ring.show(place);
             preview.setLatLngs(lineThrough(last).map(toLatLng));
             guide(last);
@@ -235,7 +260,9 @@ export function moveLine(id, line, { changed, crowded }) {
             mapEl.classList.remove("edit-dragging");
             ring.remove();
             preview.setLatLngs([]);
-            if (last) update(last);
+            if (!last) return;
+            chosen = { id, i, isBend };
+            update(last);
         });
         handles.addLayer(marker);
         return marker;
@@ -254,23 +281,39 @@ export function moveLine(id, line, { changed, crowded }) {
             const [a, b] = [stops[i - 1], stops[i]].map(({ point }) => map.latLngToContainerPoint(toLatLng(point)));
             const middle = middleOf(stops, i);
             if (a.distanceTo(b) < MIDPOINT_MIN_PX || !view.contains(toLatLng(middle))) continue;
-            add(middle, "edit-handle-new", "Drag to add a point", false, (to, alone) => moveShaper(withMiddle(stops, i), i, false, to, alone));
+            add(middle, { i, isBend: false }, { className: "edit-handle-new", title: "Drag to add a point" },
+                (to, alone) => moveShaper(withMiddle(stops, i), i, false, to, alone));
         }
-        for (const { i, isBend, at } of inView) {
+        for (const shaper of inView) {
+            const { i, isBend, at } = shaper;
             const isEnd = !isBend && (i === 0 || i === stops.length - 1);
-            const marker = add(at, isBend ? "edit-handle-bend" : isEnd ? "edit-handle-end" : "",
-                isBend ? "Drag to change the curve, right-click to make it straight" : "Drag to move, right-click to take out", isEnd,
-                (to, alone) => moveShaper(stops, i, isBend, to, alone));
-            marker.on("contextmenu", () => {
-                if (isBend) update(stops.map((s, k) => k === i ? { ...s, bend: null } : s));
-                else if (stops.length > 2) update(withoutStop(stops, i));
-            });
+            const marker = add(at, shaper, {
+                className: `${isBend ? "edit-handle-bend" : isEnd ? "edit-handle-end" : ""} ${isChosen(shaper) ? "edit-handle-chosen" : ""}`,
+                title: isBend ? "Drag to change the curve, right-click to make it straight" : "Drag to move, right-click to take out",
+                snaps: isEnd,
+            }, (to, alone) => moveShaper(stops, i, isBend, to, alone));
+            marker.on("click", () => choose(i, isBend));
+            marker.on("contextmenu", () => takeOut(i, isBend));
             markers.push({ marker, i, isBend });
         }
     }
     map.on("moveend", draw);
+    if (chosen && (chosen.id !== id || !shapersOf(stops).some(isChosen))) chosen = null;
     tool = {
         click() {},
+        // The next point is then chosen, so the key that does this can be pressed again without
+        // taking out the whole line.
+        deletePoint() {
+            if (!chosen) return null;
+            if (dragging) return true;
+            const { i, isBend } = chosen;
+            const at = toLatLng(stops[i][isBend ? "bend" : "point"]);
+            if (!markers.length || !map.getBounds().contains(at)) {
+                map.panTo(at);
+                return true;
+            }
+            return takeOut(i, isBend, { id, i: isBend ? i : Math.min(i, stops.length - 2), isBend: false });
+        },
         stop() {
             [handles, preview, guides, ring].forEach(l => l.remove());
             mapEl.classList.remove("edit-dragging");
@@ -282,7 +325,7 @@ export function moveLine(id, line, { changed, crowded }) {
 
 // Puts a handle on a station, to drag it somewhere else. Calls changed(point) after.
 export function moveStation(point, { changed }) {
-    stop();
+    endTool();
     const marker = handle(point, "edit-handle-end", "Drag to move").addTo(map);
     const ring = snapRing();
     let last = null;
