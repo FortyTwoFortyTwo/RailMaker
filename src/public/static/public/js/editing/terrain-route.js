@@ -7,9 +7,10 @@
 // way through it for a track at some height. Then the best height for a track along that way,
 // then the best way for that height, and so on until it gets no better.
 
-import { isCorner, isLoop, isSmoothAngle, lineThrough, loopAngle } from "./curves.js";
+import { isCorner, isLoop, isSmoothAngle, lineThrough, loopAngle, splitAlong } from "./curves.js";
 import { METRES_PER_DEG, distancesAlong, metres, nearestOnLine, round } from "./geometry.js";
 import { placesAlong } from "./profile.js";
+import { HIGHEST, IN_ORDER, LOWEST, OVER_WATER, SHORTEST_M, structureAt } from "./structures.js";
 
 // What a metre of railway costs, where one on flat ground is 1. Very rough, for weighing them up:
 // what's dug or built up gets wider as it gets deeper, until a tunnel or viaduct is cheaper.
@@ -26,8 +27,6 @@ const OFF_GROUND_END = 1e5;
 const OFF_GROUND_WAY = 200;
 const TOO_TIGHT = 300;
 const BENDING = 0.05;       // so it's no wigglier than it's worth
-// Deeper or higher than this is probably a tunnel or viaduct.
-export const DEEP_M = 15;
 
 // Why there's no other way for a line, to tell the user.
 export class NoWayError extends Error {}
@@ -118,6 +117,73 @@ export function trackAlong({ heights, isWater }, spacing, grade, fixed = []) {
     const pins = fixed.map(at => Math.min(Math.round(at / spacing), last));
     const track = trackHeights(heights, isWater, new Array(last).fill(spacing), grade, pins);
     return { track, off: offAtPins(heights, track, pins) };
+}
+
+// ------------------------------------------------------------ bridges, tunnels and so on
+// A track (see trackAlong) without its corners, such as in a tunnel or on a bridge, where it needn't
+// follow the ground: each height is the average of those within reach, mostly the nearest. Its ends and
+// what's fixed stay as they are. Averaging can't make it steeper, and hardly moves it: by a few metres at
+// a sharp corner, and not at all where the gradient's steady.
+const EASE_M = 400;
+export function smoothedTrack(track, spacing, fixed = []) {
+    const last = track.length - 1;
+    const pins = [...new Set([0, ...fixed.map(at => Math.min(Math.round(at / spacing), last)), last])].sort((a, b) => a - b);
+    const out = Float64Array.from(track);
+    for (let p = 1; p < pins.length; p++) {
+        const [from, to] = [pins[p - 1], pins[p]];
+        const reach = Math.min(Math.round(EASE_M / spacing), to - from);
+        // Beyond either, it carries on as it would turned round, so that it still goes through them.
+        const at = i => i < from ? 2 * track[from] - track[2 * from - i] : i > to ? 2 * track[to] - track[2 * to - i] : track[i];
+        for (let i = from + 1; i < to; i++) {
+            let [sum, total] = [0, 0];
+            for (let k = -reach; k <= reach; k++) {
+                const weight = 1 + Math.cos(Math.PI * k / (reach + 1));
+                sum += weight * at(i + k);
+                total += weight;
+            }
+            out[i] = sum / total;
+        }
+    }
+    return out;
+}
+// What a track has to be on or in along a line, given the ground and the track's height at places evenly
+// spaced along it: [{ struct, from, to (metres along) }, ...], in order, each different from the next.
+export function structuresAlong({ heights, isWater }, track, spacing) {
+    const length = (heights.length - 1) * spacing;
+    const isOver = struct => struct === HIGHEST.struct || struct === OVER_WATER;
+    // Those next to each other that are the same as one. A bridge that's part of a viaduct is too.
+    const joined = runs => runs.reduce((out, run) => {
+        const last = out[out.length - 1];
+        if (!last || (last.struct !== run.struct && !(isOver(last.struct) && isOver(run.struct)))) return [...out, run];
+        const struct = last.struct === run.struct ? run.struct : HIGHEST.struct;
+        return [...out.slice(0, -1), { struct, from: last.from, to: run.to, isKept: last.isKept || run.isKept }];
+    }, []);
+    let runs = joined(Array.from(heights, (height, i) => {
+        const struct = structureAt(track[i] - height, isWater[i]);
+        return { struct, from: Math.max(i - 0.5, 0) * spacing, to: Math.min((i + 0.5) * spacing, length), isKept: struct === OVER_WATER };
+    }));
+    const long = ({ from, to }) => to - from;
+    while (runs.length > 1) {
+        const short = runs.filter(run => !run.isKept && long(run) < SHORTEST_M).sort((a, b) => long(a) - long(b))[0];
+        if (!short) break;
+        const i = runs.indexOf(short);
+        const unlike = run => Math.abs(IN_ORDER.indexOf(run.struct) - IN_ORDER.indexOf(short.struct));
+        const [beside] = [runs[i - 1], runs[i + 1]].filter(Boolean).sort((a, b) => unlike(a) - unlike(b) || long(b) - long(a));
+        runs = joined(runs.map(run => run === short ? { ...short, struct: beside.struct } : run));
+    }
+    return runs.map(({ struct, from, to }) => ({ struct, from, to }));
+}
+// A line's stops in parts, one for each of its structures: [{ struct, length, stops }, ...].
+function partsOf(stops, structures) {
+    const parts = [];
+    let [left, end] = [stops, structures[structures.length - 1].to];
+    for (const { struct, from } of structures.slice(1).reverse()) {
+        const halves = splitAlong(left, from);
+        if (!halves) continue; // too near an end to be a part of its own
+        parts.unshift({ struct, length: end - from, stops: halves[1] });
+        [left, end] = [halves[0], from];
+    }
+    return [{ struct: structures[0].struct, length: end, stops: left }, ...parts];
 }
 
 // --------------------------------------------------------------- on a flat plane
@@ -495,7 +561,8 @@ async function bestWay(line, ways, through, { radius, grade, stray, survey, paus
 
 // ------------------------------------------------------------------ for a whole line
 // What a line (its coordinates) would take to build: { cost, length, off: how far off the ground it
-// has to be at its ends or fixed places, and the metres of it that are deep, high and water }.
+// has to be at its ends or fixed places, the metres of it that are deep, high and water, and structures:
+// see structuresAlong }.
 async function assess(line, grade, survey, fixed = []) {
     const { places, spacing, length } = placesAlong(line, ASSESS_M);
     const ground = await survey(places);
@@ -506,14 +573,16 @@ async function assess(line, grade, survey, fixed = []) {
         length,
         off,
         cost: metresWhere(() => true) + heights.reduce((sum, h, i) => sum + spacing * costOff(h, isWater[i], track[i]), 0),
-        deep: metresWhere((h, i) => !isWater[i] && h - track[i] > DEEP_M),
-        high: metresWhere((h, i) => !isWater[i] && track[i] - h > DEEP_M),
+        deep: metresWhere((h, i) => !isWater[i] && track[i] - h < LOWEST.height),
+        high: metresWhere((h, i) => !isWater[i] && track[i] - h > HIGHEST.height),
         water: metresWhere((_, i) => isWater[i]),
+        structures: structuresAlong(ground, track, spacing),
     };
 }
 
-// The line with an easier way found for it: { stops, before, after: see assess, tightest: the
-// radius of its tightest curve }. stops are the line's own, and fixed the places on it that can't
+// The line with an easier way found for it: { stops, before, after: see assess, parts: its stops split
+// where it goes into a tunnel, onto a bridge and so on (see partsOf), partsNow: the same for the line as
+// it was, tightest: the radius of its tightest curve }. stops are the line's own, and fixed the places on it that can't
 // move, as metres along it. It goes the way it did through those, but for the ones in stations, which
 // it can go through any way, without a corner, if there's room. joins says whether each end meets
 // another line, so has to go the way it did. A loop has no corner where its ends meet. pause() is
@@ -588,5 +657,8 @@ export async function fitToTerrain(stops, { fixed = [], stations = [], joins = [
     const stillAt = fixed.map(at => nearestOnLine(pointAt(at), fitted).along);
     const [before, after] = [await assess(line, grade, survey, fixed), await assess(fitted, grade, survey, stillAt)];
     const bends = out.flatMap(({ point, bend }, i) => i && bend ? [tightest(flat(out[i - 1].point), flat(bend), flat(point))] : []);
-    return { stops: out, before, after, tightest: Math.min(...bends, Infinity) };
+    return {
+        stops: out, before, after, tightest: Math.min(...bends, Infinity),
+        parts: partsOf(out, after.structures), partsNow: partsOf(stops, before.structures),
+    };
 }

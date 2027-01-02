@@ -106,6 +106,29 @@ export function fromWest(way) {
     return (Math.abs(east) >= Math.abs(north) ? east < 0 : north > 0) ? way.slice().reverse() : way;
 }
 
+// What each stretch of the way along some lines is, given the way from longestWay and fromWest, and what
+// each of the lines is from its start to its end, [{ length (in metres), properties }, ...]:
+// [{ to (metres along the way), properties }, ...], in order. Several lines are each the same all along.
+export function stretchesAlong(way, lines, kinds) {
+    if (lines.length === 1) {
+        const parts = way === lines[0] ? kinds[0] : kinds[0].slice().reverse();
+        let to = 0;
+        return parts.map(({ length, properties }, i) => ({ to: i === parts.length - 1 ? Infinity : to += length, properties }));
+    }
+    const keyOf = (a, b) => [a, b].map(point => round(point).join()).sort().join(" ");
+    const kindOf = new Map(); // two points next to each other -> the properties of the line there
+    lines.forEach((line, i) => line.forEach((point, k) => { if (k) kindOf.set(keyOf(line[k - 1], point), kinds[i][0].properties); }));
+    const out = [];
+    distancesAlong(way).forEach((to, i) => {
+        if (!i) return;
+        const properties = kindOf.get(keyOf(way[i - 1], way[i])) || {};
+        const last = out[out.length - 1];
+        if (last && last.properties === properties) last.to = to;
+        else out.push({ to, properties });
+    });
+    return out;
+}
+
 // Places evenly spaced along a line, with both its ends: { places, spacing (metres), length }.
 // Null if it has no length. They're at least so many metres apart.
 export function placesAlong(line, least = MIN_SPACING_M) {

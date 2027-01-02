@@ -28,5 +28,6 @@
          data-railways-url="{% static "public/data/railways/index.json" %}"{% if reset_filters %}
          data-reset-filters{% endif %}></div>
     {{ colour_maps|json_script:"colour-maps" }}
+    {{ structures|json_script:"structures" }}
     <script type="module" src="{% static "public/js/map.js" %}"></script>
 {% endblock %}

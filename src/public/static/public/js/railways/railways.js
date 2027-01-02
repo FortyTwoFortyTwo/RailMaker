@@ -12,7 +12,7 @@ import { nearestOnLine } from "../editing/geometry.js";
 import { changedLines, changedOverview, changedStations, nearestOn, tracksAlong } from "../editing/project-lines.js";
 import { railwayDescriber } from "./railway-hover.js";
 import {
-    highlightLayers, passesFilter, railwayColourings, railwayLayers, railwayRange, railwayRowFilter, rangeFraction,
+    colourOfValue, highlightLayers, passesFilter, railwayColourings, railwayLayers, railwayRange, railwayRowFilter, rangeFraction,
     rangeValue,
 } from "./railway-style.js";
 import {
@@ -302,12 +302,12 @@ export async function linesNear(place, reach) {
         .sort((a, b) => a.distance - b.distance);
     return near.filter(({ distance }) => distance <= Math.min(reach, near[0].distance + AS_NEAR_M));
 }
-// What's on a line that has to stay where it is: { fixed: where its stations and junctions are, as
-// metres along it, stations: which of those are just stations, joins: whether each end meets
-// another line }.
+// What's on a line, or several end to end (given their ids), that has to stay where it is:
+// { fixed: where its stations and junctions are, as metres along it, stations: which of those are just
+// stations, joins: whether each end meets another line }.
 const JUNCTION_M = 1;
 const STATION_M = 30; // how far a station open to trains can be from its line, on the map
-export async function fixedOn(id, coordinates) {
+export async function fixedOn(ids, coordinates) {
     const [lines] = await Promise.all([loadFeatures(blank ? [] : blocksAround(coordinates)).then(withProjectLines), loadStations()]);
     const [west, south, east, north] = boxAround(coordinates);
     const isNear = ([lng, lat]) => lng > west && lng < east && lat > south && lat < north;
@@ -319,7 +319,7 @@ export async function fixedOn(id, coordinates) {
     const ends = [coordinates[0], coordinates[coordinates.length - 1]];
     const joins = [false, false];
     for (const [other, { geometry, properties }] of lines) {
-        if (other === id || geometry.type !== "LineString" || properties.sec || properties.pf || properties.st) continue;
+        if (ids.includes(other) || geometry.type !== "LineString" || properties.sec || properties.pf || properties.st) continue;
         const theirs = geometry.coordinates;
         if (!theirs.some(isNear)) continue;
         fix(theirs[0], JUNCTION_M);
@@ -929,6 +929,18 @@ legendPanel.div.addEventListener("keydown", e => {
     }
 });
 
+let recoloured = () => {};
+// Calls back whenever the lines are coloured by something else, whoever chose it.
+export function onRecoloured(callback) {
+    recoloured = callback;
+}
+// What the lines are coloured by now: { label, of: the { colour, label } for a line's properties }, or
+// null if they're off.
+export const colouringNow = () => colouring === "off" ? null : {
+    label: index.categories[colouring].label,
+    of: properties => colourOfValue(index.categories[colouring], properties[colouring]),
+};
+
 function set(name) {
     if (name !== "off" && !Object.hasOwn(colourings, name)) name = Object.keys(colourings)[0];
     const wasOn = colouring !== "off";
@@ -945,6 +957,7 @@ function set(name) {
     if (on && !layer) create();
     apply();
     renderRailwayLegend();
+    recoloured();
 }
 
 // Shows the station, platform or line under the mouse, if any. Returns whether there

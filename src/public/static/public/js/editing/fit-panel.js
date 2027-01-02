@@ -8,7 +8,8 @@ import { escapeHtml, fmt, fmtTenths } from "../common/util.js";
 import { lineThrough } from "./curves.js";
 import { hideLimits, showLimits } from "./fit-limits.js";
 import { survey } from "./survey.js";
-import { DEEP_M, NoWayError, USUAL_MPH, fitToTerrain, radiusFor } from "./terrain-route.js";
+import { HIGHEST, LOWEST } from "./structures.js";
+import { NoWayError, USUAL_MPH, fitToTerrain, radiusFor } from "./terrain-route.js";
 
 const GRADES = [40, 70, 100, 200]; // 1 in
 const [MIN_STRAY_M, MAX_STRAY_M, STRAY_STEP_M] = [100, 5000, 10];
@@ -19,7 +20,7 @@ const PAUSE_MS = 30; // the most it works for before the page gets a turn
 const choices = { grade: 100, stray: 1000 }; // kept from one line to the next
 
 // The line being fitted: see startFitting. It also has its result, once there is one, or the problem
-// with finding one, as text. Null if none is.
+// with finding one, as text, and partsNow if the line can still be marked as it is. Null if none is.
 let fitting = null;
 const preview = L.polyline([], { color: "#d100b8", weight: 4, dashArray: "8 5", smoothFactor: 0, interactive: false });
 export const isFitting = () => fitting !== null;
@@ -27,9 +28,13 @@ export const isFitting = () => fitting !== null;
 export const isFittingLine = (id, coordinates) => isFitting() && fitting.id === id && fitting.coordinates === coordinates;
 // The way found, once it has been, or null: { stops, coordinates }.
 export const found = () => fitting && fitting.result;
+// The line's new parts, each { struct, length, stops }: of the way found, or of the line as it is if
+// there's no easier one. Null if there's nothing to use.
+export const partsToUse = () => fitting && (fitting.result ? fitting.result.parts : fitting.partsNow);
 
 // Looks for a way for a line: { id, coordinates, stops, mph (if it has a speed), added (whether it's
-// one that's been added), changed (called when there's something new to show) }.
+// one that's been added), own (whether where it is is the project's own, not the map's), changed
+// (called when there's something new to show) }.
 export function startFitting(line) {
     stopFitting();
     fitting = line;
@@ -58,7 +63,7 @@ export function choose(name, value) {
 export const gradeChosen = () => 1 / choices.grade;
 
 async function look() {
-    const one = fitting = { ...fitting, result: null, problem: null }; // another look replaces it
+    const one = fitting = { ...fitting, result: null, problem: null, partsNow: null }; // another look replaces it
     preview.remove();
     shade();
     one.changed();
@@ -71,7 +76,7 @@ async function look() {
         if (fitting !== one) throw new Error("No longer wanted");
     };
     try {
-        const places = await fixedOn(one.id, one.coordinates);
+        const places = await fixedOn([one.id], one.coordinates);
         const result = await fitToTerrain(one.stops, {
             ...places, radius: radiusFor(one.mph), grade: gradeChosen(), stray: choices.stray, survey, pause,
         });
@@ -79,6 +84,7 @@ async function look() {
         const isReached = result.before.off > OFF_M && result.after.off < result.before.off - OFF_M;
         if (result.after.cost > result.before.cost * WORTH_IT && !isReached) {
             one.problem = "No easier way was found: the line's already about as good as it can be, staying this near.";
+            if (one.own) one.partsNow = result.partsNow; // what the map's own lines are on is known
         } else {
             one.result = { ...result, coordinates: lineThrough(result.stops), fixed: places.fixed.length };
             preview.setLatLngs(one.result.coordinates.map(([lng, lat]) => [lat, lng])).addTo(map);
@@ -104,15 +110,26 @@ function strayHtml() {
         `<input class="form-range fit-range" type="range" step="50" ${range} data-key="fit-stray-range" aria-label="Stay within, in metres">`;
 }
 
-function resultHtml({ before, after, tightest, fixed }, radius) {
+// What the line will be marked with, in the order of how much there is of each.
+function partsHtml(parts) {
+    const lengths = new Map();
+    for (const { struct, length } of parts) if (struct) lengths.set(struct, (lengths.get(struct) || 0) + length);
+    const texts = [...lengths].sort(([, a], [, b]) => b - a)
+        .map(([struct, length]) => `${struct} (${kmText(Math.max(length, SHOWN_FROM_M))})`);
+    return `<div class="legend-note">${texts.length ? `It'll be marked with ${texts.join(", ")}.` : "It's all near the ground, so it'll have no bridges, tunnels or earthworks."}` +
+        (parts.length > 1 ? ` That splits it into ${fmt.format(parts.length)} lines.` : "") + `</div>`;
+}
+
+function resultHtml({ before, after, tightest, fixed, parts }, radius) {
     const easier = Math.round((1 - after.cost / before.cost) * 100);
     const rows = [
-        ["Length", "length"], [`Cutting over ${DEEP_M} m, or tunnel`, "deep"],
-        [`Embankment over ${DEEP_M} m, or viaduct`, "high"], ["Over water", "water"],
+        ["Length", "length"], [`Over ${-LOWEST.height} m deep (${LOWEST.struct})`, "deep"],
+        [`Over ${HIGHEST.height} m high (${HIGHEST.struct})`, "high"], ["Over water", "water"],
     ].filter(([, key]) => key === "length" || Math.max(before[key], after[key]) >= SHOWN_FROM_M);
     return `<table class="fit-table"><thead><tr><th></th><th scope="col">Now</th><th scope="col">New</th></tr></thead><tbody>` +
         rows.map(([label, key]) => `<tr><th scope="row">${label}</th><td>${kmText(before[key])}</td><td>${kmText(after[key])}</td></tr>`).join("") +
         `</tbody></table><div><strong>${easier > 0 ? `Roughly ${easier}% easier to build` : "Harder to build, but gets nearer the ground where it has to"}</strong></div>` +
+        partsHtml(parts) +
         (after.off > OFF_M ? `<div class="legend-note">A track this gentle can't reach the ground everywhere it should: it's up to ${fmt.format(Math.round(after.off))} m off at ${fixed ? "an end, station or junction" : "an end"}.</div>` : "") +
         (tightest < radius * 0.95 ? `<div class="legend-note">Its tightest curve is ${fmt.format(Math.round(tightest / 10) * 10)} m, to fit in.</div>` : "") +
         (fixed ? `<div class="legend-note">It still goes through ${fixed === 1 ? "the station or junction" : `all ${fixed} stations and junctions`} along it.</div>` : "");
@@ -120,13 +137,13 @@ function resultHtml({ before, after, tightest, fixed }, radius) {
 
 // Its part of the panel. button is edit-panel.js's.
 export function fitHtml(button) {
-    const { mph, added, result, problem } = fitting;
+    const { mph, added, result, problem, partsNow } = fitting;
     const radius = radiusFor(mph);
     return select("grade", "Steepest track", "The steepest the track can be", GRADES.map(n => [n, `1 in ${n} (${fmtTenths.format(100 / n)}%)`])) +
         strayHtml() +
         `<div class="legend-note">The new route stays in the shaded area: drag its edge to change it. Curves of ${fmt.format(radius)} m or more, for ${mph || USUAL_MPH} mph${mph ? "" : ", as it has no line speed"}.</div>` +
-        `<div role="status">${result ? resultHtml(result, radius) : `<div class="edit-message">${problem ? escapeHtml(problem) : "Looking for an easier way…"}</div>`}</div>` +
+        `<div role="status">${result ? resultHtml(result, radius) : `<div class="edit-message">${problem ? escapeHtml(problem) : "Looking for an easier way…"}</div>${partsNow ? partsHtml(partsNow) : ""}`}</div>` +
         (result ? `<div class="legend-note">It doesn't know about towns, roads or rivers, so check what's in the way.${added ? "" : " Only this track moves, not any beside it."}</div>` : "") +
-        `<div class="edit-buttons">` + button("useFit", "fa-check", "Use this route", { disabled: !result, style: "primary" }) +
+        `<div class="edit-buttons">` + button("useFit", "fa-check", partsNow ? "Mark it as it is" : "Use this route", { disabled: !partsToUse(), style: "primary" }) +
         button("cancelFit", "fa-xmark", "Cancel") + `</div>`;
 }

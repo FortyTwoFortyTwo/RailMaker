@@ -1,11 +1,14 @@
 """The home page, and the files it needs."""
 
+import json
 import re
 from pathlib import Path
 
 from django.contrib.staticfiles import finders
 from django.test import TestCase
 from django.urls import reverse
+
+from public.map_data import categories as categories_module
 
 
 class PageTests(TestCase):
@@ -49,6 +52,20 @@ class PageTests(TestCase):
         for colour in colours:
             with self.subTest(colour=colour):
                 self.assertRegex(colour, r"^#[0-9a-f]{6}$")  # what colour-maps.js reads
+
+    def test_home_page_includes_structures(self):
+        response = self.client.get(reverse("public:index"))
+        self.assertContains(response, 'id="structures"')
+        structures = response.context["structures"]
+        categories = json.loads((Path(categories_module.__file__).parent / "railway_categories.json").read_text(encoding="utf-8"))
+        values = {v["value"] for v in categories["struct"]["values"]}  # what a line can be given
+        self.assertLessEqual({*structures["from_ground_m"], structures["over_water"]}, values)
+        heights = list(structures["from_ground_m"].values())
+        self.assertNotIn(0, heights)
+        self.assertEqual(len(heights), len(set(heights)))
+        self.assertLess(min(heights), 0)
+        self.assertGreater(max(heights), 0)
+        self.assertGreaterEqual(structures["shortest_m"], 0)
 
     def test_hard_refresh_resets_railway_filters(self):
         url = reverse("public:index")

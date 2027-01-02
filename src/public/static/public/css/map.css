@@ -129,16 +129,20 @@ html, body { height: 100%; margin: 0; }
 .profile-line.profile-steep { stroke: #e08a00; stroke-width: 4; }
 .profile-line.profile-very-steep { stroke: #c62828; stroke-width: 4; }
 .profile-track-line { fill: none; stroke: #222; stroke-width: 2; stroke-linejoin: round; }
+.profile-track-outline { stroke-width: 5; }
+.profile-track-colour { stroke-width: 3; }
 path.profile-cut { fill: #a5500a; fill-opacity: 0.45; }
 path.profile-bank { fill: #1f6fc4; fill-opacity: 0.45; }
 .profile-pointer { stroke: #222; }
 .profile-panel circle { fill: #222; stroke: #fff; stroke-width: 2; }
 .profile-readout { min-height: 1.4em; font-size: 12px; }
 .profile-keys { display: flex; flex-wrap: wrap; gap: 0 14px; font-size: 12px; }
+.profile-keys-break { flex-basis: 100%; } /* what's after it starts a new line */
 .profile-key { display: inline-block; width: 16px; height: 4px; margin-right: 6px; vertical-align: middle; }
 .profile-key.profile-steep { background: #e08a00; }
 .profile-key.profile-very-steep { background: #c62828; }
 .profile-key.profile-track { background: #222; }
+.profile-key.profile-coloured { height: 6px; outline: 1px solid #222; }
 .profile-key.profile-is-ground { background: #777; }
 .profile-key.profile-cut { height: 10px; background: #a5500a; opacity: 0.6; }
 .profile-key.profile-bank { height: 10px; background: #1f6fc4; opacity: 0.6; }

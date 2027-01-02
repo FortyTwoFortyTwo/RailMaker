@@ -16,7 +16,7 @@ import { distance, distancesAlong, isAt } from "./geometry.js";
 import { onBox } from "./box-select.js";
 import { justDismissed, openMenu } from "./edit-menu.js";
 import {
-    choose as chooseFit, fitHtml, found as foundFit, gradeChosen, isFitting, isFittingLine, showStray, startFitting, stopFitting,
+    choose as chooseFit, fitHtml, found as foundFit, gradeChosen, isFitting, isFittingLine, partsToUse, showStray, startFitting, stopFitting,
 } from "./fit-panel.js";
 import { isOn as isProfileOn, setOn as setProfileOn, showProfile } from "./profile-panel.js";
 import * as railways from "../railways/railways.js";
@@ -72,6 +72,8 @@ function valueLabel(prop, value) {
 
 const isRemoved = id => (project.changes.get(id) || {}).action === "remove";
 const isAdded = id => (project.changes.get(id) || {}).action === "add";
+// Whether where a line is is the project's own, not the map's.
+const isOwn = id => Boolean((project.changes.get(id) || {}).coordinates);
 // What's been changed about one: nothing for one added, which has no original.
 const editsOf = id => isAdded(id) ? {} : (project.changes.get(id) || {}).properties || {};
 // One as it is now, given it as it was.
@@ -303,14 +305,22 @@ function refresh() {
     mark();
     profilePicked();
 }
-// With the track's height too, for a line that's being fitted to the terrain, or is the project's own:
-// where the map's railways really are isn't known.
+// With the track's height too, for a line that's being fitted to the terrain, or lines that are all the
+// project's own: where the map's railways really are isn't known. Nor is it for a single tunnel, bridge or so
+// on, as its ends aren't on the ground.
 function profilePicked() {
     const lines = [...ofType("line")].filter(([id]) => !isRemoved(id));
-    const id = lines.length === 1 ? lines[0][0] : null;
-    if (foundFit()) return showProfile([foundFit().coordinates], { what: "along the new route", grade: gradeChosen(), id });
-    const isOwn = id !== null && Boolean((project.changes.get(id) || {}).coordinates);
-    showProfile(lines.map(([each, line]) => nowOf(each, line).coordinates), { grade: isOwn || isFitting() ? gradeChosen() : null, id });
+    const ids = lines.map(([id]) => id);
+    const now = lines.map(([id, line]) => nowOf(id, line));
+    if (foundFit()) {
+        const { coordinates, parts } = foundFit();
+        const along = parts.map(({ length, struct }) => ({ length, properties: { ...now[0].properties, struct } }));
+        return showProfile([coordinates], { what: "along the new route", grade: gradeChosen(), ids, along: [along] });
+    }
+    const hasTrack = isFitting() || (ids.every(isOwn) && (now.length > 1 || now.some(({ properties }) => !properties.struct)));
+    showProfile(now.map(({ coordinates }) => coordinates), {
+        grade: hasTrack ? gradeChosen() : null, ids, along: now.map(({ properties }) => [{ length: Infinity, properties }]),
+    });
 }
 
 // ------------------------------------------------------------- changing things
@@ -945,7 +955,7 @@ const ACTIONS = {
         const [[id, was]] = picked;
         const { coordinates, properties } = nowOf(id, was);
         startFitting({
-            id, coordinates, stops: stopsOf(id, was), mph: properties.mph, added: isAdded(id),
+            id, coordinates, stops: stopsOf(id, was), mph: properties.mph, added: isAdded(id), own: isOwn(id),
             changed() {
                 render();
                 profilePicked();
@@ -953,12 +963,28 @@ const ACTIONS = {
         });
         refresh();
     },
+    // Puts the line there, split into a line for each tunnel, bridge and so on, and what's between. As
+    // with split, it's then the first of them, and the rest are new lines like it. They're all picked.
     useFit() {
         const [[id, was]] = picked;
-        if (!foundFit()) return;
-        const { stops } = foundFit();
+        const parts = partsToUse();
+        if (!parts) return;
         stopFitting();
-        project.update(new Map(project.changes).set(id, { ...changeOf(id, was), ...shapeOf(stops) }));
+        const change = changeOf(id, was);
+        const [{ struct, stops }, ...rest] = parts;
+        const properties = isAdded(id) ? changedProperties(change.properties, { struct })
+            : withProperty(change.original.properties, change.properties, "struct", struct);
+        const changes = new Map(project.changes).set(id, { ...change, properties, ...shapeOf(stops) });
+        picked = new Map(picked);
+        for (const part of rest) {
+            const added = {
+                type: "line", id: newId(), action: "add", ...shapeOf(part.stops),
+                properties: changedProperties(propertiesOfPart(change, index.categories), { struct: part.struct }),
+            };
+            changes.set(added.id, added);
+            picked.set(added.id, before(added));
+        }
+        project.update(changes);
     },
     cancelFit() {
         stopFitting();

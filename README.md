@@ -13,7 +13,9 @@ src/
   public/         home page
     management/commands/   builds the map's data
     map_data/              what those commands share, and the map's colours: railway_categories.json
-                           (needs build_railways run again) and colour_maps.json (just a reload)
+                           (needs build_railways run again) and colour_maps.json (just a reload),
+                           and structures.json, how far from the ground a track is marked as a
+                           tunnel, cutting, embankment or viaduct (just a reload)
     static/public/js/      the map's scripts: map.js starts the page, and the folders have
       common/              the street map, panels, page link and helpers the others share
       colouring/           the coloured areas and heights, and distances to stations
@@ -95,7 +97,7 @@ Points snap to stations, and ends to other lines. A line's two ends also snap to
 
 Shows the height of the ground along the line picked, or the longest stretch of several that meet, and marks where it's steeper than 1 in 100 and 1 in 40.
 
-For a line that's been drawn, moved or is being fitted to the terrain, it shows the best height for the track too, and where that needs cuttings, tunnels, embankments or viaducts.
+For lines that have been drawn or moved, or one being fitted to the terrain, it shows the best height for the track too, and where that needs cuttings, tunnels, embankments or viaducts. The track is coloured the same as on the map, by whatever's chosen under **Railways**.
 
 ### Fit to terrain
 
@@ -104,6 +106,7 @@ Looks for a route for a single line that's easier to build, and compares it with
 - It needs less digging, tunnelling and building up to keep to the gradient you choose, and avoids the sea and lakes.
 - Curves suit the line's speed, where there's room.
 - It stays within the distance you choose, shaded on the map. Drag the edge of the shading to change it.
+- Using it marks where the line needs bridges, viaducts, tunnels, cuttings and embankments, splitting it into a line for each. They're all picked afterwards, and one undo puts the line back. How far from the ground each one starts is set in `map_data/structures.json`. If there's no easier route, a line you've drawn or moved can still be marked as it is.
 - Ends, stations and junctions stay where they are, but it can go through a station at a different angle.
 - It doesn't know about towns, roads or rivers, and how hard a route is to build is only a rough guide.
 
@@ -133,6 +136,7 @@ It all runs in the browser, from `static/public/js/editing/`:
 | `survey.js` | The height of the ground, and where there's water |
 | `profile.js`, `profile-panel.js` | Working out the height profile, and drawing it |
 | `terrain-route.js` | Finding an easier route through the terrain |
+| `structures.js` | How far from the ground is a tunnel, viaduct and so on, from `map_data/structures.json` |
 | `fit-panel.js`, `fit-limits.js` | Showing that route, and how far it can go |
 
 If the map data was built before editing was added, run `build_railways` again for changes to show when zoomed out.

@@ -1,14 +1,14 @@
 // The height profile: a chart, along the bottom of the map, of the ground along the lines picked,
 // with its steep stretches marked, or the best height for a track along it that's never too steep.
-// Pointing at it shows where that is on the map.
+// The track is the colour its lines are on the map. Pointing at it shows where that is on the map.
 
 import { map, mapEl } from "../common/basemap.js";
 import { ELEVATION_ATTRIBUTION } from "../common/terrain.js";
 import { fmt, fmtTenths, loadSetting, saveSetting } from "../common/util.js";
-import { fixedOn } from "../railways/railways.js";
-import { fromWest, longestWay, placesAlong, resampled, steepness } from "./profile.js";
+import { colouringNow, fixedOn, onRecoloured } from "../railways/railways.js";
+import { fromWest, longestWay, placesAlong, resampled, steepness, stretchesAlong } from "./profile.js";
 import { survey } from "./survey.js";
-import { trackAlong } from "./terrain-route.js";
+import { smoothedTrack, trackAlong } from "./terrain-route.js";
 
 const STORAGE_KEY = "railmaker.heightProfile";
 // Gradients worth marking, steepest first: about the most a fast passenger line has, and the most
@@ -33,10 +33,11 @@ const spot = L.circleMarker([0, 0], { radius: 7, color: "#222", weight: 2, fillC
 let on = loadSetting(STORAGE_KEY) !== "off";
 let lines = [];      // the coordinates of those picked
 let grade = null;    // the steepest a track along them can be, or null to show just the ground
-let lineId = null;   // and whose it is
+let lineIds = [];    // and whose they are
+let kinds = [];      // what each is along it: see stretchesAlong
 let described = "";  // what they are
 let loading = 0;     // counts loads, as only the latest is shown
-// { places, spacing, length, heights, steep: see steepness, title, and if it has a track, track and off:
+// { way, lines, places, spacing, length, heights, steep: see steepness, title, and if it has a track, track and off:
 // see trackAlong, and trackGrade: the steepest it can be }
 let profile = null;
 let scales = null;   // { x, y }, from metres to pixels, and width
@@ -51,13 +52,19 @@ export function setOn(now) {
 
 // Shows the profile of some lines, given the coordinates of each, or hides it if there are none.
 // what says what they are, if it's not just those picked. grade is the steepest a track can be, in
-// metres up per metre along, to show that too, for the line with an id.
-export function showProfile(now, { what = "", grade: steepest = null, id = null } = {}) {
-    if (steepest === grade && now.length === lines.length && now.every((line, i) => line === lines[i])) return;
+// metres up per metre along, to show that too, for the lines with some ids.
+// along has what each line is from its start to its end, for its colour: see stretchesAlong.
+export function showProfile(now, { what = "", grade: steepest = null, ids = [], along } = {}) {
+    const isRecoloured = JSON.stringify(along) !== JSON.stringify(kinds);
+    kinds = along;
+    if (steepest === grade && now.length === lines.length && now.every((line, i) => line === lines[i])) {
+        if (isRecoloured && profile && profile.lines === lines) draw();
+        return;
+    }
     lines = now;
     described = what;
     grade = steepest;
-    lineId = id;
+    lineIds = ids;
     load();
 }
 
@@ -84,12 +91,12 @@ async function load() {
     try {
         const trackGrade = grade;
         const [ground, { fixed }] = await Promise.all([
-            survey(along.places, along.spacing), trackGrade ? fixedOn(lineId, line) : { fixed: [] },
+            survey(along.places, along.spacing), trackGrade ? fixedOn(lineIds, line) : { fixed: [] },
         ]);
         if (thisLoad !== loading) return;
         point(null);
         profile = {
-            ...along, heights: ground.heights, steep: steepness(ground.heights, along.spacing),
+            ...along, way: line, lines, heights: ground.heights, steep: steepness(ground.heights, along.spacing),
             title: described || (lines.length > 1 ? "along the longest stretch picked" : ""),
             ...(trackGrade ? trackFor(ground, along.length, trackGrade, fixed) : null), trackGrade,
         };
@@ -102,7 +109,8 @@ async function load() {
     }
 }
 
-// The best track along the ground at the profile's places: see trackAlong. Null if it's too short.
+// The best track along the ground at the profile's places, without corners: see
+// trackAlong and smoothedTrack. Null if it's too short.
 function trackFor({ heights, isWater }, length, steepest, fixed) {
     const steps = Math.min(Math.floor(length / TRACK_SPACING_M), heights.length - 1);
     if (steps < 2) return null;
@@ -110,8 +118,9 @@ function trackFor({ heights, isWater }, length, steepest, fixed) {
         heights: resampled(heights, steps + 1),
         isWater: resampled(isWater.map(Number), steps + 1).map(share => share > 0.5),
     };
-    const { track, off } = trackAlong(ground, length / steps, steepest, fixed);
-    return { track: resampled(track, heights.length), off };
+    const spacing = length / steps;
+    const { track, off } = trackAlong(ground, spacing, steepest, fixed);
+    return { track: resampled(smoothedTrack(track, spacing, fixed), heights.length), off };
 }
 
 // ------------------------------------------------------------------ drawing it
@@ -153,11 +162,14 @@ function steepStretches({ gradients }) {
 
 // What's under the chart: { key, note }, for one with a track and one without.
 const swatch = (className, text) => `<span><i class="profile-key ${className}"></i>${text}</span>`;
-function trackNotes({ heights, track, off }) {
+function trackNotes({ heights, track, off }, colours) {
     const deepest = Math.max(...heights.map((h, i) => h - track[i]));
     const highest = Math.max(...heights.map((h, i) => track[i] - h));
     return {
-        key: swatch("profile-track", "track") + swatch("profile-is-ground", "ground") +
+        key: (!colours ? swatch("profile-track", "track") : `<span>Track (${colours.label}):</span>` +
+            [...new Map(colours.stretches.map(({ label, colour }) => [label, colour]))]
+                .map(([label, colour]) => `<span><i class="profile-key profile-coloured" style="background:${colour}"></i>${label}</span>`).join("") + `<span class="profile-keys-break"></span>`) +
+            swatch("profile-is-ground", "ground") +
             (deepest >= 1 ? swatch("profile-cut", `cutting or tunnel, up to ${heightText(deepest)} deep`) : "") +
             (highest >= 1 ? swatch("profile-bank", `embankment or viaduct, up to ${heightText(highest)} high`) : ""),
         note: off < OFF_M ? "The track's best height, worked out from the ground. The ground can be steeper, where the track goes through or over it."
@@ -172,6 +184,21 @@ function groundNotes({ steep, spacing }, stretches) {
         note: !steep ? "Too short to measure gradients."
             : `The ground's gradient, over ${distanceText(steep.over)}. The track's is usually gentler, with cuttings, embankments, bridges and tunnels.`,
     };
+}
+
+// What the track's coloured by, as on the map: { label, stretches: [{ from, to (metres along), colour,
+// label }, ...] }, or null if the railways are off.
+function trackColours({ way, lines: ofThese, length }) {
+    const colouring = colouringNow();
+    if (!colouring) return null;
+    const stretches = [];
+    for (const { to, properties } of stretchesAlong(way, ofThese, kinds)) {
+        const { colour, label } = colouring.of(properties);
+        const last = stretches[stretches.length - 1];
+        if (last && last.label === label) last.to = Math.min(to, length);
+        else stretches.push({ from: last ? last.to : 0, to: Math.min(to, length), colour, label });
+    }
+    return { label: colouring.label, stretches };
 }
 
 function draw() {
@@ -201,7 +228,17 @@ function draw() {
     // The ground above the track, or below it.
     const gap = (className, edge) => `<path class="${className}" d="${path(0, last, heights.map((h, i) => edge(h, track[i])))}L` +
         `${path(0, last, track).slice(1).split("L").reverse().join("L")}Z"/>`;
-    const { key, note } = track ? trackNotes(profile) : groundNotes(profile, stretches);
+    const colours = track && trackColours(profile);
+    // The track between two places so many metres along it.
+    const trackBetween = (from, to) => {
+        const heightAt = m => {
+            const i = Math.min(Math.floor(m / spacing), last - 1);
+            return track[i] + (track[i + 1] - track[i]) * (m / spacing - i);
+        };
+        const inside = track.map((_, i) => i * spacing).filter(m => m > from && m < to);
+        return "M" + [from, ...inside, to].map(m => `${x(m).toFixed(1)},${y(heightAt(m)).toFixed(1)}`).join("L");
+    };
+    const { key, note } = track ? trackNotes(profile, colours) : groundNotes(profile, stretches);
     div.innerHTML = `<div class="legend-title">${track ? "Track and ground" : "Ground"} height ${title}</div>` +
         `<div class="legend-subtitle">${facts.join(" · ")}</div>` +
         `<svg width="${width}" height="${HEIGHT}" tabindex="0" role="img" aria-label="${track ? "Track and ground" : "Ground"} height along the line: ${facts.join(", ")}. Use the left and right arrow keys to read it.">` +
@@ -211,7 +248,9 @@ function draw() {
             `${Number(d.toFixed(3))}${inKm ? " km" : " m"}</text>`).join("") +
         `<path class="profile-ground" d="${path(0, last)}L${x(length)},${floor}L${x(0)},${floor}Z"/>` +
         `<path class="profile-line" d="${path(0, last)}"/>` +
-        (!track ? "" : gap("profile-cut", Math.max) + gap("profile-bank", Math.min) + `<path class="profile-track-line" d="${path(0, last, track)}"/>`) +
+        (!track ? "" : gap("profile-cut", Math.max) + gap("profile-bank", Math.min) + `<path class="profile-track-line${colours ? " profile-track-outline" : ""}" d="${path(0, last, track)}"/>` +
+            (colours ? colours.stretches : []).map(({ from, to, colour }) =>
+                `<path class="profile-track-line profile-track-colour" style="stroke:${colour}" d="${trackBetween(from, to)}"/>`).join("")) +
         stretches.map(({ className, from, to }) => `<path class="profile-line ${className}" d="${path(from, to)}"/>`).join("") +
         `<g data-pointer visibility="hidden"><line class="profile-pointer" y1="${MARGIN.top}" y2="${floor}"/><circle r="4"/></g></svg>` +
         `<div class="profile-readout" role="status"></div>` +
@@ -266,3 +305,4 @@ div.addEventListener("keydown", e => {
     point(pointed === null ? (step > 0 ? 0 : profile.heights.length - 1) : pointed + step * many);
 });
 map.on("resize", draw);
+onRecoloured(draw);

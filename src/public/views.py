@@ -5,6 +5,8 @@ from django.shortcuts import render
 
 # The scales and colours of the map's colourings (its fields: see colour-maps.js).
 COLOUR_MAPS_PATH = Path(__file__).parent / "map_data" / "colour_maps.json"
+# How far from the ground a track is in a tunnel, on a viaduct and so on (see structures.js).
+STRUCTURES_PATH = Path(__file__).parent / "map_data" / "structures.json"
 
 
 def is_hard_refresh(request):
@@ -21,4 +23,5 @@ def index(request):
         "reset_filters": is_hard_refresh(request),
         # Read each time, so changes show on a reload.
         "colour_maps": json.loads(COLOUR_MAPS_PATH.read_text(encoding="utf-8")),
+        "structures": json.loads(STRUCTURES_PATH.read_text(encoding="utf-8")),
     })

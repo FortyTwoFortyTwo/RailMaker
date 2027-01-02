@@ -1,0 +1,10 @@
+{
+    "from_ground_m": {
+        "tunnel": -15,
+        "cutting": -3,
+        "embankment": 3,
+        "viaduct": 15
+    },
+    "over_water": "bridge",
+    "shortest_m": 150
+}

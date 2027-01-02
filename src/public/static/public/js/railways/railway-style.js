@@ -73,6 +73,24 @@ function railwayColouring(prop, c) {
     };
 }
 
+// How a line with a value (or none) for one of index.json's categories is drawn when colouring by it,
+// for outside the map: { colour, label }. The same as railwayColouring's expressions.
+export function colourOfValue(c, value) {
+    const [label, colour] = c.missing;
+    const missing = { colour, label };
+    if (value === null || value === undefined) return missing;
+    if (c.values) return c.values.find(v => v.value === value) || missing;
+    if (c.steps) return c.steps.filter(({ from }) => from <= value).pop() || c.steps[0];
+    const next = c.stops.findIndex(([n]) => n >= value);
+    const said = `${fmt.format(value)} ${c.unit}`;
+    if (next <= 0) return { colour: c.stops[next < 0 ? c.stops.length - 1 : 0][1], label: said };
+    const [[from, low], [to, high]] = [c.stops[next - 1], c.stops[next]];
+    const share = (value - from) / (to - from);
+    const parts = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+    const [a, z] = [parts(low), parts(high)];
+    return { colour: `rgb(${a.map((v, i) => Math.round(v + (z[i] - v) * share)).join(", ")})`, label: said };
+}
+
 // A colouring's range filter from its states ({ range: [from, to] }, either end null for
 // no limit), or null when it has none.
 export function railwayRange(colouring, states) {

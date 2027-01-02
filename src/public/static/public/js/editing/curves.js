@@ -1,7 +1,7 @@
 // Curves for drawing lines with: from one point to another, bent towards a third. On coordinates
 // ([lng, lat]). Nothing here needs the map.
 
-import { between, distance, isAt, metres, moved, nearestOnLine, round, turn } from "./geometry.js";
+import { between, distance, distancesAlong, isAt, metres, moved, nearestOnLine, round, turn } from "./geometry.js";
 
 const TOLERANCE_M = 0.3; // how far the line can be from the true curve
 const MIN_STEPS = 4;
@@ -336,6 +336,32 @@ export function withMiddle(stops, i) {
 // The stops up to one and from it on, as two lines, or null if it's an end.
 export const splitAt = (stops, i) => i <= 0 || i >= stops.length - 1 ? null
     : [stops.slice(0, i + 1), [{ ...stops[i], bend: null }, ...stops.slice(i + 1)]];
+
+// The same at a place so many metres along it, or at a stop that's very near there. The shape doesn't
+// change: a curve there becomes two.
+const AT_STOP_M = 10;
+export function splitAlong(stops, metresAlong) {
+    let before = 0;
+    for (let i = 1; i < stops.length; i++) {
+        const [{ point: from }, { point: to, bend }] = [stops[i - 1], stops[i]];
+        const along = distancesAlong([from, ...(bend ? curveTo(from, bend, to) : [to])]);
+        const length = along[along.length - 1];
+        const at = metresAlong - before;
+        if (at < AT_STOP_M) return splitAt(stops, i - 1);
+        if (at < length - AT_STOP_M) {
+            const k = along.findIndex(m => m >= at);
+            const t = (k - 1 + (at - along[k - 1]) / (along[k] - along[k - 1])) / (along.length - 1);
+            const [into, out] = bend ? [between(from, bend, t), between(bend, to, t)] : [from, to];
+            const point = round(between(into, out, t));
+            return [
+                [...stops.slice(0, i), { point, bend: bend && round(into) }],
+                [{ point, bend: null }, { point: to, bend: bend && round(out) }, ...stops.slice(i + 1)],
+            ];
+        }
+        before += length;
+    }
+    return null;
+}
 
 // The stops without one. Two curves become one, leaving and arriving the way they did if it can.
 export function withoutStop(stops, i) {
