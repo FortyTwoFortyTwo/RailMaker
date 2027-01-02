@@ -39,6 +39,7 @@ def load_categories(path=CATEGORIES_PATH):
       steps         instead of values, for a number in bands (route_tracks): [{from, label,
                     colour}, ...], lowest first
       missing       [label, colour] for a line without one (default "Not recorded")
+      missing_after the value it comes after in the legend (default last)
       filter        on a value or step: "only" or "hide", how the map's legend filters its
                     lines until the user changes that category's rows (or after a hard
                     refresh); missing_filter does the same for the missing row
@@ -61,6 +62,8 @@ def load_categories(path=CATEGORIES_PATH):
         for entry in [*c.get("values", ()), *c.get("steps", ()), {"filter": c.get("missing_filter")}]:
             if entry.get("filter") not in (None, "only", "hide"):
                 raise ValueError(f'{path.name}: {prop} has filter {entry["filter"]!r}; use "only" or "hide"')
+        if "missing_after" in c and c["missing_after"] not in [v["value"] for v in c.get("values", ())]:
+            raise ValueError(f'{path.name}: {prop} has missing_after {c["missing_after"]!r}, which isn\'t one of its values')
     _compile_rules(categories, path)
     return categories
 
@@ -86,7 +89,8 @@ def _compile_test(test, path):
     {"words": "up fast"} (all those as whole words in it, in any order and case; or a list, for
     any of them; and with "without": "loop goods", none of those),
     {"has": item or [items]} (that item, or all those items, in its comma- or semicolon-
-    separated list, any case), or {"below": number} (its first number less than that)."""
+    separated list, any case), {"below": number} (its first number less than that), or
+    {"except": [values]} (set, and not "no" or any of them)."""
     if test is True:
         return lambda value: value not in (None, "", "no")
     if test is False:
@@ -113,6 +117,8 @@ def _compile_test(test, path):
         if op == "has":
             wanted = {item.lower() for item in (arg if isinstance(arg, list) else [arg])}
             return lambda value: value is not None and wanted <= _list_items(value)
+        if op == "except":
+            return lambda value: value not in (None, "", "no", *arg)
         if op == "below":
             def below(value):
                 number = None if value is None else _first_number(value)

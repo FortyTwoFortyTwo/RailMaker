@@ -58,7 +58,9 @@ function railwayColouring(prop, c) {
     const missingFilter = c.values
         ? ["!", ["in", ["get", prop], ["literal", c.values.map(v => v.value)]]]
         : ["!", ["has", prop]];
-    rows.push({ key: "", colour: missingColour, label: missingLabel, filter: missingFilter, initial: c.missing_filter });
+    // Last, or after the value it's put after.
+    const after = rows.findIndex(r => r.key === c.missing_after);
+    rows.splice(after < 0 ? rows.length : after + 1, 0, { key: "", colour: missingColour, label: missingLabel, filter: missingFilter, initial: c.missing_filter });
     const defaults = Object.fromEntries(rows.filter(r => r.initial === "only" || r.initial === "hide").map(r => [r.key, r.initial]));
     return {
         prop,

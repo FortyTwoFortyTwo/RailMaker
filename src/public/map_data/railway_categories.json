@@ -118,17 +118,18 @@
     "struct": {
         "label": "Bridges, tunnels, earthworks",
         "title": "Bridges, tunnels and earthworks",
-        "missing": ["Neither", "#c8c8c8"],
+        "missing": ["Ground level", "#c8c8c8"],
+        "missing_after": "embankment",
         "per_track": true,
         "hover": "infra",
         "values": [
-            {"value": "viaduct", "label": "Viaduct", "colour": "#d62728", "when": [{"bridge": "viaduct"}]},
-            {"value": "movable", "label": "Movable bridge", "colour": "#9467bd", "when": [{"bridge": "movable"}]},
-            {"value": "bridge", "label": "Bridge", "colour": "#ff7f0e", "when": [{"bridge": true}]},
-            {"value": "covered", "label": "Covered way", "colour": "#17becf", "when": [{"bridge": false, "tunnel": ["building_passage", "covered"]}, {"bridge": false, "tunnel": false, "covered": true}]},
-            {"value": "tunnel", "label": "Tunnel", "colour": "#1f77b4", "when": [{"bridge": false, "tunnel": true}]},
-            {"value": "embankment", "label": "Embankment", "colour": "#8c564b", "when": [{"embankment": true}]},
-            {"value": "cutting", "label": "Cutting", "colour": "#2ca02c", "when": [{"cutting": true}]}
+            {"value": "bridge", "label": "Bridge", "colour": "#56c1f0", "when": [{"bridge": {"except": ["viaduct", "movable"]}}]},
+            {"value": "movable", "label": "Movable bridge", "colour": "#12a594", "when": [{"bridge": "movable"}]},
+            {"value": "viaduct", "label": "Viaduct", "colour": "#1f5fbf", "when": [{"bridge": "viaduct"}]},
+            {"value": "embankment", "label": "Embankment", "colour": "#7cb342", "when": [{"bridge": false, "tunnel": false, "covered": false, "embankment": true}]},
+            {"value": "cutting", "label": "Cutting", "colour": "#f2b632", "when": [{"bridge": false, "tunnel": false, "covered": false, "embankment": false, "cutting": true}]},
+            {"value": "covered", "label": "Covered way", "colour": "#d0662a", "when": [{"bridge": false, "tunnel": ["building_passage", "covered"]}, {"bridge": false, "tunnel": false, "covered": true}]},
+            {"value": "tunnel", "label": "Tunnel", "colour": "#804018", "when": [{"bridge": false, "tunnel": {"except": ["building_passage", "covered"]}}]}
         ]
     },
     "line": {

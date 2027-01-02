@@ -106,6 +106,12 @@ class RailwayTagTests(SimpleTestCase):
         self.assertIsNone(classify("struct", {"bridge": "no", "tunnel": "no"}))
         self.assertEqual(classify("struct", {"tunnel": "yes", "covered": "yes"}), "tunnel")
         self.assertEqual(classify("struct", {"bridge": "yes", "tunnel": "yes"}), "bridge")
+        # Whichever order they're listed in, what carries or covers the track comes before its earthworks.
+        self.assertEqual(classify("struct", {"bridge": "viaduct", "embankment": "yes"}), "viaduct")
+        self.assertEqual(classify("struct", {"tunnel": "yes", "cutting": "yes"}), "tunnel")
+        self.assertEqual(classify("struct", {"covered": "yes", "cutting": "yes"}), "covered")
+        self.assertEqual(classify("struct", {"embankment": "yes", "cutting": "yes"}), "embankment")
+        self.assertEqual(classify("struct", {"bridge": "no", "cutting": "yes"}), "cutting")
 
     def test_section_values_from_tracks(self):
         tracks = [
