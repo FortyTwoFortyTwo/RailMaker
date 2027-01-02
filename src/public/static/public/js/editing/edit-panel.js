@@ -955,7 +955,7 @@ const ACTIONS = {
         const [[id, was]] = picked;
         const { coordinates, properties } = nowOf(id, was);
         startFitting({
-            id, coordinates, stops: stopsOf(id, was), mph: properties.mph, added: isAdded(id), own: isOwn(id),
+            id, coordinates, properties, stops: stopsOf(id, was), mph: properties.mph, added: isAdded(id), own: isOwn(id),
             changed() {
                 render();
                 profilePicked();

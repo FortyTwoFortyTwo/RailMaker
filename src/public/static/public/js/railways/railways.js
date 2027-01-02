@@ -929,10 +929,10 @@ legendPanel.div.addEventListener("keydown", e => {
     }
 });
 
-let recoloured = () => {};
+const recoloured = [];
 // Calls back whenever the lines are coloured by something else, whoever chose it.
 export function onRecoloured(callback) {
-    recoloured = callback;
+    recoloured.push(callback);
 }
 // What the lines are coloured by now: { label, of: the { colour, label } for a line's properties }, or
 // null if they're off.
@@ -957,7 +957,7 @@ function set(name) {
     if (on && !layer) create();
     apply();
     renderRailwayLegend();
-    recoloured();
+    recoloured.forEach(callback => callback());
 }
 
 // Shows the station, platform or line under the mouse, if any. Returns whether there

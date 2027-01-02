@@ -3,7 +3,7 @@
 // before it's used.
 
 import { map } from "../common/basemap.js";
-import { fixedOn } from "../railways/railways.js";
+import { colouringNow, fixedOn, onRecoloured } from "../railways/railways.js";
 import { escapeHtml, fmt, fmtTenths } from "../common/util.js";
 import { lineThrough } from "./curves.js";
 import { hideLimits, showLimits } from "./fit-limits.js";
@@ -22,7 +22,32 @@ const choices = { grade: 100, stray: 1000 }; // kept from one line to the next
 // The line being fitted: see startFitting. It also has its result, once there is one, or the problem
 // with finding one, as text, and partsNow if the line can still be marked as it is. Null if none is.
 let fitting = null;
-const preview = L.polyline([], { color: "#d100b8", weight: 4, dashArray: "8 5", smoothFactor: 0, interactive: false });
+const preview = L.layerGroup();
+// The line whole, see-through as one (or its dark edges would show through its colour), under its dashes.
+const GAP_OPACITY = 0.45;
+for (const [name, zIndex, opacity] of [["fit-gaps", 401, GAP_OPACITY], ["fit-dashes", 402, 1]]) {
+    Object.assign(map.createPane(name).style, { zIndex, opacity, pointerEvents: "none" });
+}
+const STYLE = { lineCap: "butt", smoothFactor: 0, interactive: false };
+const LAYERS = [{ ...STYLE, pane: "fit-gaps" }, { ...STYLE, pane: "fit-dashes", dashArray: "8 5" }];
+const PLAIN_COLOUR = "#d100b8"; // with the railways off
+// Shows the way found on the map, if there is one, in the colours its parts will have there.
+function showPreview() {
+    preview.clearLayers();
+    if (!found()) return;
+    const colouring = colouringNow();
+    for (const { struct, stops } of found().parts) {
+        const way = lineThrough(stops).map(([lng, lat]) => [lat, lng]);
+        const colour = colouring ? colouring.of({ ...fitting.properties, struct }).colour : PLAIN_COLOUR;
+        for (const style of LAYERS) {
+            // With dark edges, as pale colours wouldn't show.
+            if (colouring) preview.addLayer(L.polyline(way, { ...style, color: "#222", weight: 7 }));
+            preview.addLayer(L.polyline(way, { ...style, color: colour, weight: 4 }));
+        }
+    }
+    preview.addTo(map);
+}
+onRecoloured(showPreview);
 export const isFitting = () => fitting !== null;
 // Whether that's a line with an id, and it's still where it was.
 export const isFittingLine = (id, coordinates) => isFitting() && fitting.id === id && fitting.coordinates === coordinates;
@@ -32,7 +57,7 @@ export const found = () => fitting && fitting.result;
 // there's no easier one. Null if there's nothing to use.
 export const partsToUse = () => fitting && (fitting.result ? fitting.result.parts : fitting.partsNow);
 
-// Looks for a way for a line: { id, coordinates, stops, mph (if it has a speed), added (whether it's
+// Looks for a way for a line: { id, coordinates, stops, properties, mph (if it has a speed), added (whether it's
 // one that's been added), own (whether where it is is the project's own, not the map's), changed
 // (called when there's something new to show) }.
 export function startFitting(line) {
@@ -87,7 +112,7 @@ async function look() {
             if (one.own) one.partsNow = result.partsNow; // what the map's own lines are on is known
         } else {
             one.result = { ...result, coordinates: lineThrough(result.stops), fixed: places.fixed.length };
-            preview.setLatLngs(one.result.coordinates.map(([lng, lat]) => [lat, lng])).addTo(map);
+            showPreview();
         }
     } catch (err) {
         if (fitting !== one) return;
