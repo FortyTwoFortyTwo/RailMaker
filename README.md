@@ -101,12 +101,13 @@ For lines that have been drawn or moved, or one being fitted to the terrain, it 
 
 ### Fit to terrain
 
-Looks for a route for a single line that's easier to build, and compares it with the line now before you use it.
+Looks for a route for a line that's easier to build, and compares it with the line now before you use it.
 
 - It needs less digging, tunnelling and building up to keep to the gradient you choose, and avoids the sea and lakes.
 - Curves suit the line's speed, where there's room.
 - It stays within the distance you choose, shaded on the map. Drag the edge of the shading to change it.
 - Using it marks where the line needs bridges, viaducts, tunnels, cuttings and embankments, splitting it into a line for each. They're all picked afterwards, and one undo puts the line back. How far from the ground each one starts is set in `map_data/structures.json`. If there's no easier route, a line you've drawn or moved can still be marked as it is.
+- A route that's been split like that is fitted as one again, from any of its tunnels, bridges and so on, or by picking several of its lines.
 - Ends, stations and junctions stay where they are, but it can go through a station at a different angle.
 - It doesn't know about towns, roads or rivers, and how hard a route is to build is only a rough guide.
 
@@ -132,6 +133,7 @@ It all runs in the browser, from `static/public/js/editing/`:
 | `project-lines.js` | Route sections and the overview, from the changed tracks |
 | `parallel-tracks.js` | Drawing as many tracks as a route is given, when zoomed in |
 | `curves.js` | Curves, smooth joins and loops |
+| `routes.js` | Which lines are parts of one route |
 | `geometry.js` | Measuring, shared by the others |
 | `survey.js` | The height of the ground, and where there's water |
 | `profile.js`, `profile-panel.js` | Working out the height profile, and drawing it |

@@ -49,8 +49,9 @@ function showPreview() {
 }
 onRecoloured(showPreview);
 export const isFitting = () => fitting !== null;
-// Whether that's a line with an id, and it's still where it was.
-export const isFittingLine = (id, coordinates) => isFitting() && fitting.id === id && fitting.coordinates === coordinates;
+// Whether that's these lines, each { id, coordinates }, and they're still where they were.
+export const isFittingLines = lines => isFitting() && lines.length === fitting.lines.length && lines.every(({ id, coordinates }) =>
+    fitting.lines.some(line => line.id === id && line.coordinates === coordinates));
 // The way found, once it has been, or null: what fitToTerrain gives, with its coordinates, and the
 // properties that each of its parts will have.
 export const found = () => fitting && fitting.result;
@@ -58,9 +59,10 @@ export const found = () => fitting && fitting.result;
 // there's no easier one. Null if there's nothing to use.
 export const partsToUse = () => fitting && (fitting.result ? fitting.result.parts : fitting.partsNow);
 
-// Looks for a way for a line: { id, coordinates, stops, properties, mph (if it has a speed), added (whether it's
-// one that's been added), own (whether where it is is the project's own, not the map's), changed
-// (called when there's something new to show) }.
+// Looks for a way for a line: { lines: those it's made of, end to end, each { id, coordinates },
+// coordinates, stops, properties, mph (if it has a speed), added (whether it's one that's been added), own
+// (whether where it is is the project's own, not the map's), changed (called when there's something new to
+// show) }.
 export function startFitting(line) {
     stopFitting();
     fitting = line;
@@ -102,7 +104,7 @@ async function look() {
         if (fitting !== one) throw new Error("No longer wanted");
     };
     try {
-        const places = await fixedOn([one.id], one.coordinates);
+        const places = await fixedOn(one.lines.map(({ id }) => id), one.coordinates);
         const result = await fitToTerrain(one.stops, {
             ...places, radius: radiusFor(one.mph), grade: gradeChosen(), stray: choices.stray, survey, pause,
         });
