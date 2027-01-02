@@ -5,8 +5,9 @@
 import { map, mapEl } from "../common/basemap.js";
 import { ELEVATION_ATTRIBUTION } from "../common/terrain.js";
 import { fmt, fmtTenths, loadSetting, saveSetting } from "../common/util.js";
-import { colouringNow, fixedOn, onRecoloured } from "../railways/railways.js";
+import { colouringNow, fixedOn, onRecoloured, structureName } from "../railways/railways.js";
 import { fromWest, longestWay, placesAlong, resampled, steepness, stretchesAlong } from "./profile.js";
+import { ABOVE, BELOW } from "./structures.js";
 import { survey } from "./survey.js";
 import { smoothedTrack, trackAlong } from "./terrain-route.js";
 
@@ -162,16 +163,18 @@ function steepStretches({ gradients }) {
 
 // What's under the chart: { key, note }, for one with a track and one without.
 const swatch = (className, text) => `<span><i class="profile-key ${className}"></i>${text}</span>`;
+const eitherOf = structs => structs.map(structureName).join(" or ");
 function trackNotes({ heights, track, off }, colours) {
     const deepest = Math.max(...heights.map((h, i) => h - track[i]));
     const highest = Math.max(...heights.map((h, i) => track[i] - h));
     return {
         key: (!colours ? swatch("profile-track", "track") : `<span>Track (${colours.label}):</span>` +
             [...new Map(colours.stretches.map(({ label, colour }) => [label, colour]))]
-                .map(([label, colour]) => `<span><i class="profile-key profile-coloured" style="background:${colour}"></i>${label}</span>`).join("") + `<span class="profile-keys-break"></span>`) +
+                .map(([label, colour]) => `<span><i class="profile-key profile-coloured" style="background:${colour}"></i>${label}</span>`).join("") +
+            `<span class="profile-keys-break"></span>`) +
             swatch("profile-is-ground", "ground") +
-            (deepest >= 1 ? swatch("profile-cut", `cutting or tunnel, up to ${heightText(deepest)} deep`) : "") +
-            (highest >= 1 ? swatch("profile-bank", `embankment or viaduct, up to ${heightText(highest)} high`) : ""),
+            (deepest >= 1 ? swatch("profile-cut", `${eitherOf(BELOW)}, up to ${heightText(deepest)} deep`) : "") +
+            (highest >= 1 ? swatch("profile-bank", `${eitherOf(ABOVE)}, up to ${heightText(highest)} high`) : ""),
         note: off < OFF_M ? "The track's best height, worked out from the ground. The ground can be steeper, where the track goes through or over it."
             : `The track is up to ${heightText(off)} off the ground at an end, station or junction: it can't get there without being steeper, or longer.`,
     };

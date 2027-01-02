@@ -18,10 +18,13 @@ const NONE = { struct: null, height: 0 };
 // The lowest and the highest, { struct, height }.
 export const LOWEST = below[0] || NONE;
 export const HIGHEST = above[0] || NONE;
+// Those below the ground, and those above it, the nearest to it first.
+export const BELOW = below.map(({ struct }) => struct).reverse();
+export const ABOVE = above.map(({ struct }) => struct).reverse();
 export const OVER_WATER = overWater;
 export const SHORTEST_M = shortest;
 // All of them from the lowest to the highest, with null for on the ground, then what it is over water.
-export const IN_ORDER = [...below, NONE, ...above.slice().reverse()].map(({ struct }) => struct).concat(overWater);
+export const IN_ORDER = [...BELOW.slice().reverse(), null, ...ABOVE, overWater];
 
 // What a track this high from the ground is on or in, or null.
 export function structureAt(height, isWater) {

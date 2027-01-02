@@ -3,7 +3,7 @@
 // before it's used.
 
 import { map } from "../common/basemap.js";
-import { colouringNow, fixedOn, onRecoloured } from "../railways/railways.js";
+import { colouringNow, fixedOn, onRecoloured, structureName } from "../railways/railways.js";
 import { escapeHtml, fmt, fmtTenths } from "../common/util.js";
 import { lineThrough } from "./curves.js";
 import { hideLimits, showLimits } from "./fit-limits.js";
@@ -36,9 +36,9 @@ function showPreview() {
     preview.clearLayers();
     if (!found()) return;
     const colouring = colouringNow();
-    for (const { struct, stops } of found().parts) {
+    for (const { properties, stops } of found().parts) {
         const way = lineThrough(stops).map(([lng, lat]) => [lat, lng]);
-        const colour = colouring ? colouring.of({ ...fitting.properties, struct }).colour : PLAIN_COLOUR;
+        const colour = colouring ? colouring.of(properties).colour : PLAIN_COLOUR;
         for (const style of LAYERS) {
             // With dark edges, as pale colours wouldn't show.
             if (colouring) preview.addLayer(L.polyline(way, { ...style, color: "#222", weight: 7 }));
@@ -51,7 +51,8 @@ onRecoloured(showPreview);
 export const isFitting = () => fitting !== null;
 // Whether that's a line with an id, and it's still where it was.
 export const isFittingLine = (id, coordinates) => isFitting() && fitting.id === id && fitting.coordinates === coordinates;
-// The way found, once it has been, or null: { stops, coordinates }.
+// The way found, once it has been, or null: what fitToTerrain gives, with its coordinates, and the
+// properties that each of its parts will have.
 export const found = () => fitting && fitting.result;
 // The line's new parts, each { struct, length, stops }: of the way found, or of the line as it is if
 // there's no easier one. Null if there's nothing to use.
@@ -111,7 +112,10 @@ async function look() {
             one.problem = "No easier way was found: the line's already about as good as it can be, staying this near.";
             if (one.own) one.partsNow = result.partsNow; // what the map's own lines are on is known
         } else {
-            one.result = { ...result, coordinates: lineThrough(result.stops), fixed: places.fixed.length };
+            one.result = {
+                ...result, coordinates: lineThrough(result.stops), fixed: places.fixed.length,
+                parts: result.parts.map(part => ({ ...part, properties: { ...one.properties, struct: part.struct } })),
+            };
             showPreview();
         }
     } catch (err) {
@@ -140,7 +144,7 @@ function partsHtml(parts) {
     const lengths = new Map();
     for (const { struct, length } of parts) if (struct) lengths.set(struct, (lengths.get(struct) || 0) + length);
     const texts = [...lengths].sort(([, a], [, b]) => b - a)
-        .map(([struct, length]) => `${struct} (${kmText(Math.max(length, SHOWN_FROM_M))})`);
+        .map(([struct, length]) => `${structureName(struct)} (${kmText(Math.max(length, SHOWN_FROM_M))})`);
     return `<div class="legend-note">${texts.length ? `It'll be marked with ${texts.join(", ")}.` : "It's all near the ground, so it'll have no bridges, tunnels or earthworks."}` +
         (parts.length > 1 ? ` That splits it into ${fmt.format(parts.length)} lines.` : "") + `</div>`;
 }
@@ -148,8 +152,8 @@ function partsHtml(parts) {
 function resultHtml({ before, after, tightest, fixed, parts }, radius) {
     const easier = Math.round((1 - after.cost / before.cost) * 100);
     const rows = [
-        ["Length", "length"], [`Over ${-LOWEST.height} m deep (${LOWEST.struct})`, "deep"],
-        [`Over ${HIGHEST.height} m high (${HIGHEST.struct})`, "high"], ["Over water", "water"],
+        ["Length", "length"], [`Over ${-LOWEST.height} m deep (${structureName(LOWEST.struct)})`, "deep"],
+        [`Over ${HIGHEST.height} m high (${structureName(HIGHEST.struct)})`, "high"], ["Over water", "water"],
     ].filter(([, key]) => key === "length" || Math.max(before[key], after[key]) >= SHOWN_FROM_M);
     return `<table class="fit-table"><thead><tr><th></th><th scope="col">Now</th><th scope="col">New</th></tr></thead><tbody>` +
         rows.map(([label, key]) => `<tr><th scope="row">${label}</th><td>${kmText(before[key])}</td><td>${kmText(after[key])}</td></tr>`).join("") +

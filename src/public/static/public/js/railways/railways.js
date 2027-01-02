@@ -934,6 +934,8 @@ const recoloured = [];
 export function onRecoloured(callback) {
     recoloured.push(callback);
 }
+// What one of the values for bridges, tunnels and so on is called, in the middle of a sentence.
+export const structureName = struct => colourOfValue(index.categories.struct, struct).label.toLowerCase();
 // What the lines are coloured by now: { label, of: the { colour, label } for a line's properties }, or
 // null if they're off.
 export const colouringNow = () => colouring === "off" ? null : {

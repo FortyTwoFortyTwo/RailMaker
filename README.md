@@ -150,4 +150,4 @@ If the map data was built before editing was added, run `build_railways` again f
 | `ALLOWED_HOSTS` | Comma-separated hostnames to serve, on top of localhost |
 | `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD` | Use MySQL. When `MYSQL_HOST` is unset, SQLite is used (`db.sqlite3` in the repo root) |
 
-Run the tests with `py manage.py test`.
+Run the tests with `py manage.py test`. Those for the map's scripts need [Node.js](https://nodejs.org) 22.7 or newer, and are skipped without it.

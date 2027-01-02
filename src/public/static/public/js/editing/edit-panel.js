@@ -314,8 +314,7 @@ function profilePicked() {
     const now = lines.map(([id, line]) => nowOf(id, line));
     if (foundFit()) {
         const { coordinates, parts } = foundFit();
-        const along = parts.map(({ length, struct }) => ({ length, properties: { ...now[0].properties, struct } }));
-        return showProfile([coordinates], { what: "along the new route", grade: gradeChosen(), ids, along: [along] });
+        return showProfile([coordinates], { what: "along the new route", grade: gradeChosen(), ids, along: [parts] });
     }
     const hasTrack = isFitting() || (ids.every(isOwn) && (now.length > 1 || now.some(({ properties }) => !properties.struct)));
     showProfile(now.map(({ coordinates }) => coordinates), {
